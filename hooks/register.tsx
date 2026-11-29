@@ -165,30 +165,38 @@ export const register: Register = (on) => {
     const { Client } = elements
     chat.focusCautiousPermission()
     const columns = e.props.bodyColumns - 2
-    chat.resizeComposer(columns, e.props.scroll.bodyRows)
-    return renderPane(
+    const { activity } = chat.composerContext()
+    // The field grows with its text, to a quarter of the pane.
+    const maxRows = Math.max(2, Math.min(8, Math.floor(e.props.scroll.bodyRows / 4)))
+    const tree = renderPane(
       elements,
       {
         ...chat.paneView(),
         width: e.props.bodyColumns,
         columns,
         rows: e.props.scroll.bodyRows,
-        composer: (
-          <Client
-            key={`side-composer-${chat.generation}`}
-            module="./composer.tsx"
-            width={columns}
-            props={chat.composerProps()}
-          />
+        composer: chat.composer.render(
+          elements,
+          columns,
+          maxRows,
+          activity ? (
+            <Client key="side-activity" module="./activity.tsx" width={columns} props={activity} />
+          ) : null,
         ),
       },
       chat.paneActions,
     )
+    chat.composer.keepRing(tree, e.props.isFocused)
+    return tree
   })
-  on('ui.message', { component: 'Pane' }, async ($, e, next) => {
-    if (e.requestId !== PANE || e.element !== `side-composer-${chat.generation}` || !chat.opened)
-      return next(e)
-    return chat.receive(e.data)
+  on('ui.focus', { component: 'Pane' }, async ($, e, next) => {
+    if (e.requestId !== PANE || !chat.opened) return next(e)
+    // Up from the composer's first row, or Down from its last, can be a step through its history.
+    if (e.origin.kind === 'person' && chat.composer.redirect(e.element)) return {}
+    const result = await next(e)
+    chat.trace('ui.focus', { element: e.element, origin: e.origin.kind, deny: result.deny })
+    if (!result.deny) chat.composer.focused(e.element)
+    return result
   })
   on('turn.complete', async ($, e, next) => {
     if (!e.agentId) chat.mainReplied()

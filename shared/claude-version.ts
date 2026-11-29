@@ -1,5 +1,5 @@
-// The oldest Claude Code whose Mods API cc-side relies on.
-export const oldestSupportedClaude = '2.1.287'
+// The oldest Claude Code whose Mods API cc-side relies on: a multiline Input (`rows`).
+export const oldestSupportedClaude = '2.1.301'
 
 /** Whether a Claude Code version, a release or a development build of one, is supported. */
 export function isSupportedClaude(version: string) {

@@ -9,7 +9,7 @@ landing in your main conversation. Closing the side chat throws it away.
 
 ## Quick start
 
-Works on macOS, Linux, and Windows. You'll need Claude Code 2.1.287 or later, Node.js 18
+Works on macOS, Linux, and Windows. You'll need Claude Code 2.1.301 or later, Node.js 18
 or later (or Bun), and a terminal window at least 110 characters wide.
 
 1. Install the plugin:
@@ -25,14 +25,15 @@ or later (or Bun), and a terminal window at least 110 characters wide.
 
 ## Using the side chat
 
-| Action              | What happens                                                       |
-| ------------------- | ------------------------------------------------------------------ |
-| Click the input box | Start typing. Enter sends; Shift+Enter starts a new line           |
-| Type `/`            | See commands. Claude Code's own commands and your skills work too  |
-| Type `@`            | Mention a file or folder, and press Tab to pick it (git projects)  |
-| Press ↑ or ↓        | Move through suggestions, or bring back a message you sent earlier |
-| Press Esc           | Go back to the main chat                                           |
-| Click a tool call   | See its full details                                               |
+| Action            | What happens                                                      |
+| ----------------- | ----------------------------------------------------------------- |
+| Type or paste     | Enter sends; Shift+Enter, or `\` before Enter, starts a new line  |
+| Type `/`          | See commands. Claude Code's own commands and your skills work too |
+| Type `@`          | Mention a file or folder (git projects)                           |
+| Press ↓ or Tab    | Move into the suggestions; Enter picks one                        |
+| Press ↑           | From the first line, bring back a message you sent earlier        |
+| Press Esc         | Go back to the main chat; click the input box to come back        |
+| Click a tool call | See its full details                                              |
 
 | Command                 | What it does                                                                                |
 | ----------------------- | ------------------------------------------------------------------------------------------- |
@@ -61,17 +62,19 @@ or later (or Bun), and a terminal window at least 110 characters wide.
 
 ## Known limitations
 
-- **Pasting goes to the main chat,** because Claude Code doesn't let plugins handle
-  pastes yet. Click the side chat and type instead.
 - **Files you mention with `@` aren't listed under your message** as they are in the
-  main chat, though Claude still sees them.
+  main chat, though Claude still sees them. Suggestions follow the end of what you've
+  typed, since plugins can't see where the cursor is.
+- **Keys can land in the main chat for a moment** when a tool call or an approval
+  appears above the input box while you type, until the side chat takes the
+  keyboard back.
 - **Settings are copied when the side chat opens,** so permissions allowed only for this
   session, command-line tool limits, and later mode changes may not carry over.
 - **`/side <question>` doesn't wait if the side chat is busy;** your question goes back
   to your input box.
-- **It's still early.** It's mostly used on macOS and tested with Claude Code 2.1.287,
-  whose mod APIs can change between releases. Very long chats, attachments, and less
-  common terminals haven't been tested much.
+- **It's still early.** It's mostly used on macOS and tested with Claude Code 2.1.301
+  and 2.1.332, whose mod APIs can change between releases. Very long chats, attachments,
+  and less common terminals haven't been tested much.
 
 Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md). MIT licensed; bundled components
 keep their own [licenses](licenses/). cc-side is an unofficial project, not affiliated

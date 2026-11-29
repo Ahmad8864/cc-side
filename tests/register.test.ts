@@ -22,7 +22,7 @@ async function harness({
   permissions = [],
   messages = [],
   env = {},
-  claudeVersion = '2.1.287',
+  claudeVersion = '2.1.301',
   runtimes = { node: 'v22.12.0' },
   files = null,
   ...selection
@@ -196,34 +196,31 @@ async function harness({
       props: { placement: 'dock', bodyColumns, scroll: { bodyRows: 40 } },
     })
   const render = async (columns = 180, bodyColumns = 78) => nodes(await tree(columns, bodyColumns))
-  const editor = async () => (await render()).find((n) => n.tag === 'Client')!
-  // Posts a draft without sending it, with the `@` path being typed, as the composer does.
-  const type = async (instance: string, seq: number, text: string, mention?: string) => {
-    const client = await editor(),
-      epoch = client.props.props.epoch
-    return invoke('ui.message', {
-      requestId: 'side',
-      element: client.props.key,
-      data: { epoch, instance, seq, text, ...(mention === undefined ? {} : { mention }) },
-    })
+  // The composer's field: the engine's Input, which hands the hooks whole text.
+  const editor = async () => (await render()).find((n) => n.tag === 'Input')!
+  const menu = async () =>
+    (await render()).filter((n) => n.tag === 'Button' && n.props.key.startsWith('side-menu:'))
+  // Types a draft, as a keystroke or a paste changes the field.
+  const type = async (text: string) => {
+    ;(await editor()).props.onInput(text)
+    await new Promise((resolve) => setTimeout(resolve, 0))
   }
-  const submit = async (instance: string, seq: number, text: string) => {
-    const client = await editor(),
-      epoch = client.props.props.epoch
-    return invoke('ui.message', {
-      requestId: 'side',
-      element: client.props.key,
-      data: { epoch, instance, seq, text, submit: { id: `${epoch}:${instance}:${seq}`, text } },
-    })
+  // Types the text and presses Enter; resolves once the send settled.
+  const submit = async (text: string) => {
+    await type(text)
+    await (await editor()).props.onSubmit(text)
   }
+  const sends = () => requests.filter((r) => r.path === '/send').map((r) => r.body.text)
   return {
     invoke,
     command,
     tree,
     render,
     editor,
+    menu,
     type,
     submit,
+    sends,
     gitRuns: () => gitRuns,
     requests,
     opens,
@@ -287,47 +284,45 @@ test('side header displays selected effort for models that support it', async ()
 test('/close discards the conversation and draft before reopening a fresh helper', async () => {
   const h = await harness()
   await h.command()
-  await h.submit('first', 7, 'Old question')
+  await h.submit('Old question')
+  await h.type('Unsent draft')
   const before = await h.editor()
-  await h.invoke('ui.message', {
-    requestId: 'side',
-    element: before.props.key,
-    data: { epoch: before.props.props.epoch, instance: 'first', seq: 8, text: 'Unsent draft' },
-  })
-  await h.submit('first', 9, '/close')
+  await h.submit('/close')
   expect(h.hidden()).toBe(true)
   expect(h.requests.filter((r) => r.path === '/close')).toHaveLength(1)
   await h.command()
   const after = await h.editor()
   expect(h.starts()).toBe(2)
-  expect(after.props.props.epoch).not.toBe(before.props.props.epoch)
-  expect(after.props.props.seed).toBe('')
-  expect(after.props.props.receipt).toBeNull()
-  expect(JSON.stringify(await h.render())).not.toContain('Old question')
-  const sent = await h.submit('new', 1, 'Fresh question')
-  expect(sent.props.receipt.accepted).toBe(true)
+  expect(after.props.key).not.toBe(before.props.key)
+  expect(after.props.value).toBe('')
+  const tree = JSON.stringify(await h.render())
+  expect(tree).not.toContain('Old question')
+  // The history went with the chat.
+  expect(tree).not.toContain('side-history')
+  await h.submit('Fresh question')
+  expect(h.sends()).toEqual(['Old question', 'Fresh question'])
 })
 
-test('remounted send sequences work, duplicate deliveries coalesce, and errors release the editor', async () => {
+test('Enter twice sends once, a failed send keeps the draft, and each send has its own id', async () => {
   const h = await harness()
   await h.command()
-  await h.submit('first', 99, 'First question')
-  const results = await Promise.all([
-    h.submit('remount', 1, 'Second question'),
-    h.submit('remount', 1, 'Second question'),
+  await h.submit('First question')
+  await h.type('Second question')
+  const field = await h.editor()
+  await Promise.all([
+    field.props.onSubmit('Second question'),
+    field.props.onSubmit('Second question'),
   ])
-  expect(results.every((r) => r.props.receipt.accepted)).toBe(true)
-  expect(h.requests.filter((r) => r.path === '/send').map((r) => r.body.text)).toEqual([
-    'First question',
-    'Second question',
-  ])
+  expect(h.sends()).toEqual(['First question', 'Second question'])
   h.failNext()
-  const failed = await h.submit('remount', 2, 'Retry me')
-  expect(failed.props.receipt.accepted).toBe(false)
-  expect(failed.props.seed).toBe('Retry me')
-  const retried = await h.submit('remount', 3, 'Retry me')
-  expect(retried.props.receipt.accepted).toBe(true)
-  expect(retried.props.seed).toBe('')
+  await h.submit('Retry me')
+  const kept = await h.editor()
+  expect(JSON.stringify(await h.render())).toContain('Temporary failure')
+  await kept.props.onSubmit('Retry me')
+  expect((await h.editor()).props.key).not.toBe(kept.props.key)
+  expect(h.sends()).toEqual(['First question', 'Second question', 'Retry me', 'Retry me'])
+  const ids = h.requests.filter((r) => r.path === '/send').map((r) => r.body.id)
+  expect(new Set(ids).size).toBe(ids.length)
 })
 
 test('native X, /close, and /side close all discard the side helper', async () => {
@@ -335,7 +330,7 @@ test('native X, /close, and /side close all discard the side helper', async () =
   await h.command()
   await h.invoke('ui.close', { id: 'side' })
   await h.command()
-  await h.submit('second', 1, '/close')
+  await h.submit('/close')
   expect(h.hidden()).toBe(true)
   await h.command()
   await h.command('close')
@@ -379,22 +374,13 @@ for (const status of ['working', 'permission'] as const) {
   test(`/side preserves a rejected question while ${status} without sending or replacing the side draft`, async () => {
     const h = await harness({ status })
     await h.command()
+    await h.type('Existing side draft')
     const before = await h.editor()
-    await h.invoke('ui.message', {
-      requestId: 'side',
-      element: before.props.key,
-      data: {
-        epoch: before.props.props.epoch,
-        instance: 'first',
-        seq: 1,
-        text: 'Existing side draft',
-      },
-    })
     const result = await h.command('Second question')
     expect(h.requests.filter((r) => r.path === '/send')).toHaveLength(0)
     expect(h.prompt()).toBe('/side Second question')
     expect(result.text).toContain('busy')
-    expect((await h.editor()).props.props.seed).toBe('Existing side draft')
+    expect((await h.editor()).props.key).toBe(before.props.key)
   })
 }
 
@@ -419,7 +405,7 @@ test('a command request failure restores its argument for retry', async () => {
 test('/side asks for a Claude Code update instead of opening on an older engine', async () => {
   for (const [claudeVersion, said] of [
     ['2.1.284', 'this is 2.1.284'],
-    [null, 'needs Claude Code 2.1.287 or later.'],
+    [null, 'needs Claude Code 2.1.301 or later.'],
   ] as const) {
     const h = await harness({ claudeVersion })
     expect((await h.command()).text).toContain(said)
@@ -441,7 +427,7 @@ test('/side says what the terminal lacks instead of opening', async () => {
 test('terminal resize updates the existing pane once, without focus or conversation reset', async () => {
   const h = await harness()
   await h.command()
-  await h.submit('first', 1, 'Keep this conversation')
+  await h.submit('Keep this conversation')
   const before = await h.editor()
   await h.render(120)
   expect(h.opens.at(-1)).toEqual({ id: 'side', title: 'Side chat', columns: 52 })
@@ -450,7 +436,7 @@ test('terminal resize updates the existing pane once, without focus or conversat
   const after = await h.render(120, 60)
   expect(h.opens).toHaveLength(calls)
   expect(h.starts()).toBe(1)
-  expect(after.find((n) => n.tag === 'Client')!.props.key).toBe(before.props.key)
+  expect(after.find((n) => n.tag === 'Input')!.props.key).toBe(before.props.key)
   expect(JSON.stringify(after)).toContain('Keep this conversation')
   expect(h.requests.some((r) => r.path === '/close')).toBe(false)
 })
@@ -600,12 +586,8 @@ test('tool details expand and collapse without replacing the composer or losing 
     ],
   })
   await h.command()
+  await h.type('Keep this draft')
   const editor = await h.editor()
-  await h.invoke('ui.message', {
-    requestId: 'side',
-    element: editor.props.key,
-    data: { epoch: editor.props.props.epoch, instance: 'draft', seq: 1, text: 'Keep this draft' },
-  })
   let tree = await h.render()
   expect(JSON.stringify(tree)).toContain('Invalid job ID: job_42')
   expect(JSON.stringify(tree)).not.toContain('Request started')
@@ -625,7 +607,6 @@ test('tool details expand and collapse without replacing the composer or losing 
   expect(JSON.stringify(await h.render())).not.toContain('Request started')
   const after = await h.editor()
   expect(after.props.key).toBe(editor.props.key)
-  expect(after.props.props.seed).toBe('Keep this draft')
   expect(h.requests.some((r) => r.path === '/send')).toBe(false)
 })
 
@@ -656,7 +637,7 @@ test('long messages, approvals, and histories stay within the pane drawing limit
   expect(JSON.stringify(tree)).toContain('Latest answer')
   expect(JSON.stringify(tree)).toContain('earlier messages hidden')
   expect(nodes(tree).find((n) => n.tag === 'Code')!.props.source.length).toBeLessThanOrEqual(6000)
-  expect(nodes(tree).some((n) => n.tag === 'Client')).toBe(true)
+  expect(nodes(tree).some((n) => n.tag === 'Input')).toBe(true)
 })
 
 test('polling rides out brief bridge failures and reports a lasting disconnect', async () => {
@@ -688,10 +669,10 @@ test('/insert and /copy share the last reply without buttons under every reply',
   expect((await h.render()).filter((n) => n.tag === 'Button').map((n) => n.props.key)).toEqual([
     'edit-side',
   ])
-  expect((await h.submit('first', 1, '/insert')).props.receipt.accepted).toBe(true)
+  await h.submit('/insert')
   expect(h.prompt()).toBe('Run the migration first.')
   expect(JSON.stringify(await h.render())).toContain('Inserted the last reply')
-  await h.submit('first', 2, '/copy')
+  await h.submit('/copy')
   expect(h.copies).toEqual(['Run the migration first.'])
   expect(h.requests.some((r) => r.path === '/send')).toBe(false)
 })
@@ -702,7 +683,7 @@ test("when main's prompt refuses the last reply, /insert says why", async () => 
   })
   await h.command()
   const notice = async (seq: number) => {
-    await h.submit('first', seq, '/insert')
+    await h.submit('/insert')
     return JSON.stringify(await h.render())
   }
   h.refuseFill('dialog')
@@ -715,12 +696,12 @@ test("when main's prompt refuses the last reply, /insert says why", async () => 
 test('the pane runs its own commands in any case or with extra words, never sending them to Claude', async () => {
   const h = await harness({ messages: [{ id: 'a', role: 'assistant', text: 'Done.' }] })
   await h.command()
-  await h.submit('first', 1, '/Refresh')
+  await h.submit('/Refresh')
   await Bun.sleep(0)
   expect(h.starts()).toBe(2)
-  await h.submit('first', 2, '/COPY')
+  await h.submit('/COPY')
   expect(h.copies).toEqual(['Done.'])
-  await h.submit('first', 3, '/close now')
+  await h.submit('/close now')
   expect(h.hidden()).toBe(true)
   expect(h.requests.some((r) => r.path === '/send')).toBe(false)
 })
@@ -728,26 +709,22 @@ test('the pane runs its own commands in any case or with extra words, never send
 test('an @ mention gets the project paths matching it, listed once from git', async () => {
   const h = await harness({ files: ['src/components/Button.tsx', 'docs/guide.md'] })
   await h.command()
-  expect((await h.type('first', 1, 'see @but', 'but')).props.mention).toEqual({
-    query: 'but',
-    paths: ['src/components/Button.tsx'],
-  })
-  expect((await h.type('first', 2, 'see @src/', 'src/')).props.mention.paths).toEqual([
-    'src/',
-    'src/components/',
-    'src/components/Button.tsx',
-  ])
+  const labels = async () => (await h.menu()).map((n) => String(n.children[0]).trim())
+  await h.type('see @but')
+  expect(await labels()).toEqual(['+ src/components/Button.tsx'])
+  await h.type('see @src/')
+  expect(await labels()).toEqual(['+ src/', '+ src/components/', '+ src/components/Button.tsx'])
   expect(h.gitRuns()).toBe(1)
-  expect((await h.type('first', 3, 'see the guide')).props.mention).toBeNull()
+  await h.type('see the guide')
+  expect(await labels()).toEqual([])
 })
 
 test('outside a git repository an @ mention has no matches', async () => {
   const h = await harness()
   await h.command()
-  expect((await h.type('first', 1, '@gui', 'gui')).props.mention).toEqual({
-    query: 'gui',
-    paths: [],
-  })
+  await h.type('@gui')
+  expect(await h.menu()).toEqual([])
+  expect(h.gitRuns()).toBe(1)
 })
 
 test('main replies since the fork show a quiet hint, and /refresh re-forks in place', async () => {
@@ -791,7 +768,7 @@ test('a failed refresh keeps the current side chat and its hint', async () => {
   await h.command()
   await h.invoke('turn.complete', {})
   h.failStart(JSON.stringify({ error: 'The main conversation is not saved yet.' }))
-  expect((await h.submit('first', 1, '/refresh')).props.receipt.accepted).toBe(true)
+  await h.submit('/refresh')
   await Bun.sleep(0)
   const tree = JSON.stringify(await h.render())
   expect(tree).toContain('not saved yet')

@@ -1,25 +1,20 @@
 import { expect, test } from 'bun:test'
-import Composer, { type ComposerProps } from '../hooks/composer.tsx'
+import {
+  Composer,
+  focusablePositions,
+  historyKey,
+  type ComposerContext,
+} from '../hooks/composer.tsx'
 import { localCommands } from '../shared/commands.ts'
+import { messageLimit } from '../shared/limits.ts'
 import { nodes, type Tree } from './tree.ts'
 
-// Exercise the actual drawing-thread module, including post coalescing and
-// keyboard handlers. Pixel layout/focus is checked separately in the real PTY.
-function harness(seed = '') {
-  let key!: (value: { key: string; shift?: true; ctrl?: true }) => void
-  let pointer!: (value: { type: string; button: string; x: number; y: number }) => void
-  const posts: any[] = []
-  const ticks: (() => void)[] = []
-  let redraws = 0
-  let stored: any
-  const props: ComposerProps = {
-    epoch: 1,
-    seed,
-    receipt: null,
-    activity: null,
+// Exercise the composer's own logic and drawing: the field is the engine's Input, so
+// typing and pastes arrive whole through onInput. Focus and paint are checked in the PTY.
+function harness(text = '', paths: Record<string, string[]> = {}) {
+  const context: ComposerContext = {
     busy: false,
-    columns: 50,
-    maxRows: 5,
+    activity: null,
     commands: [
       ...localCommands,
       { name: 'clear', description: 'Clear context', argumentHint: '[name]' },
@@ -29,142 +24,162 @@ function harness(seed = '') {
     model: 'sonnet',
     effort: 'high',
     canEdit: false,
-    mention: null,
   }
-  const surface = {
-    get state() {
-      return stored
-    },
-    elements: { Box: 'Box', Text: 'Text' },
-    columns: 50,
-    rows: 10,
-    onKey(fn: typeof key) {
-      key = fn
-    },
-    onPointer(fn: typeof pointer) {
-      pointer = fn
-    },
-    setState(value: any) {
-      stored = value
-      redraws++
-    },
-    post(value: any) {
-      posts.push(value)
-    },
-    every(_ms: number, fn: () => void) {
-      ticks.push(fn)
-    },
-  } as unknown as Parameters<typeof Composer>[1]
-  const render = () => Composer(props, surface) as unknown as Tree
-  render()
+  const sent: string[] = []
+  const focuses: string[] = []
+  const errors: string[] = []
+  const lookups: string[] = []
+  const timers: (() => void)[] = []
+  let accept = true
+  let release: (() => void) | undefined
+  let hold = false
+  const composer = new Composer(
+    () => ({
+      invalidate: () => {},
+      after: (_ms, fn) => timers.push(fn),
+      focus: async (key) => {
+        focuses.push(key)
+      },
+      send: async (value) => {
+        sent.push(value)
+        if (hold) await new Promise<void>((resolve) => (release = resolve))
+        return accept
+      },
+      error: (message) => errors.push(message),
+      match: async (query) => {
+        lookups.push(query)
+        return paths[query] ?? []
+      },
+    }),
+    () => context,
+  )
+  if (text) composer.input(text)
+  const render = () =>
+    composer.render(
+      Object.fromEntries(['Box', 'Text', 'Input', 'Button'].map((name) => [name, name])) as never,
+      50,
+      5,
+      null,
+    ) as unknown as Tree
+  const input = () => nodes(render()).find((n) => n.tag === 'Input')!
+  const buttons = () => nodes(render()).filter((n) => n.tag === 'Button')
   return {
-    props,
-    posts,
+    composer,
+    context,
+    sent,
+    focuses,
+    errors,
+    lookups,
+    timers,
+    flush: () => timers.splice(0).forEach((fn) => fn()),
     render,
-    redraws: () => redraws,
-    tick: () => ticks.forEach((fn) => fn()),
-    key: (value: Parameters<typeof key>[0]) => key(value),
-    click: () => pointer({ type: 'down', button: 'left', x: 2, y: 1 }),
+    input,
+    buttons,
+    menuRows: () =>
+      buttons()
+        .filter((n) => n.props.key.startsWith('side-menu:'))
+        .map((n) => n.children.filter((c) => typeof c === 'string').join('')),
+    type: (value: string) => input().props.onInput(value),
+    enter: async () => input().props.onSubmit(composer.text),
+    refuse: () => {
+      accept = false
+    },
+    hold: () => {
+      hold = true
+      return () => release?.()
+    },
   }
 }
-function menuRows(node: unknown) {
-  return nodes(node)
-    .filter((n) => n.children.includes('› ') || n.children.includes('  '))
-    .map((n) => n.children.filter((c) => typeof c === 'string').join(''))
-}
 
-test('cursor stays visible after Client focus transfer and Shift+Enter grows the draft', () => {
+test('a paste arrives whole, newlines kept, and the field grows to its rows', async () => {
   const h = harness()
-  h.click()
-  h.key({ key: 'first' })
-  h.key({ key: 'return', shift: true })
-  h.key({ key: 'second' })
-  expect(h.posts.at(-1).text).toBe('first\nsecond')
-  expect(nodes(h.render()).some((n) => n.props.inverse === true)).toBe(true)
+  h.type('first line\nsecond line\nthird line')
+  expect(h.composer.text).toBe('first line\nsecond line\nthird line')
+  expect(h.input().props.rows).toBe(3)
+  h.type(Array.from({ length: 20 }, (_, i) => `row ${i}`).join('\n'))
+  expect(h.input().props.rows).toBe(5)
+  await h.enter()
+  expect(h.sent.at(-1)).toContain('row 19')
 })
 
-test('pending sends survive coalescing, repeated Enter does not submit twice, and failure preserves the draft', () => {
+test('typing never redraws the field; a send clears it under a new key, focused', async () => {
+  const h = harness()
+  const before = h.input().props.key
+  h.type('question')
+  expect(h.input().props.key).toBe(before)
+  expect(h.input().props.value).toBe('')
+  await h.enter()
+  expect(h.sent).toEqual(['question'])
+  expect(h.input().props.key).not.toBe(before)
+  expect(h.input().props.value).toBe('')
+  h.flush()
+  expect(h.focuses.at(-1)).toBe(h.input().props.key)
+  expect(h.composer.history).toEqual(['question'])
+})
+
+test('a refused send keeps the draft, and Enter again while one is on its way sends once', async () => {
   const h = harness('question')
-  h.key({ key: 'return' })
-  h.key({ key: 'return' })
-  const submitted = h.posts.at(-1).submit
-  expect(submitted.text).toBe('question')
-  expect(h.posts).toHaveLength(1)
-  h.props.receipt = { id: submitted.id, accepted: false }
-  h.render()
-  h.key({ key: 'return' })
-  expect(h.posts.at(-1).submit.text).toBe('question')
-  expect(h.posts.at(-1).submit.id).not.toBe(submitted.id)
-  h.props.receipt = { id: h.posts.at(-1).submit.id, accepted: true }
-  h.render()
-  h.key({ key: 'follow-up' })
-  expect(h.posts.at(-1).text).toBe('follow-up')
+  h.refuse()
+  await h.enter()
+  expect(h.composer.text).toBe('question')
+  expect(h.composer.history).toEqual([])
+  const other = harness('once')
+  const release = other.hold()
+  const first = other.enter()
+  await other.enter()
+  release()
+  await first
+  expect(other.sent).toEqual(['once'])
 })
 
-test('named physical Space and Enter keys produce spaces, multiline drafts, and a send', () => {
-  const h = harness()
-  h.key({ key: 'hello' })
-  h.key({ key: 'space' })
-  h.key({ key: 'there' })
-  h.key({ key: 'enter', shift: true })
-  h.key({ key: 'again' })
-  expect(h.posts.at(-1).text).toBe('hello there\nagain')
-  h.key({ key: 'enter' })
-  expect(h.posts.at(-1).submit.text).toBe('hello there\nagain')
+test('text typed while a message is on its way stays in the field', async () => {
+  const h = harness('first')
+  const release = h.hold()
+  const sending = h.enter()
+  h.type('next thought')
+  release()
+  await sending
+  expect(h.composer.text).toBe('next thought')
 })
 
-test('a remounted editor gets a new send identity even when its sequence restarts', () => {
-  const first = harness('first')
-  first.key({ key: 'return' })
-  const old = first.posts.at(-1).submit
-  const second = harness('second')
-  second.props.receipt = { id: old.id, accepted: true }
-  second.key({ key: 'return' })
-  second.render()
-  expect(second.posts.at(-1).submit.id).not.toBe(old.id)
-  expect(second.posts.at(-1).text).toBe('second')
-  second.tick()
-  expect(second.posts.at(-1).submit.text).toBe('second')
+test('a message over the limit is not sent, and says why', async () => {
+  const h = harness('x'.repeat(messageLimit + 1))
+  await h.enter()
+  expect(h.sent).toEqual([])
+  expect(h.errors.at(-1)).toContain('50,000')
 })
 
-test('activity frames repaint without posting draft messages; idle stays still', () => {
-  const h = harness()
-  h.tick()
-  expect(h.redraws()).toBe(0)
-  h.props.activity = { phase: 'thinking', startedAt: Date.now() - 2000 }
-  const tree = h.render()
-  expect(
-    nodes(tree)
-      .flatMap((n) => n.children)
-      .join(''),
-  ).toContain('Thinking')
-  h.tick()
-  expect(h.redraws()).toBe(1)
-  expect(h.posts).toHaveLength(0)
-  h.props.activity = null
-  h.render()
-  h.tick()
-  expect(h.redraws()).toBe(1)
-})
-
-test('Enter runs an exact slash command with optional arguments, while /model opens its picker', () => {
-  const tab = harness('/cle')
-  tab.key({ key: 'tab' })
-  expect(tab.posts.at(-1).text).toBe('/clear ')
-  expect(tab.posts.at(-1).submit).toBeUndefined()
+test('Enter runs an exact slash command with optional arguments, while /model opens its picker', async () => {
   const h = harness('/clear')
-  h.key({ key: 'return' })
-  expect(h.posts.at(-1).submit.text.trim()).toBe('/clear')
+  await h.enter()
+  expect(h.sent.at(-1)!.trim()).toBe('/clear')
   const compact = harness('/compact')
-  compact.key({ key: 'return' })
-  expect(compact.posts.at(-1).submit.text.trim()).toBe('/compact')
+  await compact.enter()
+  expect(compact.sent.at(-1)!.trim()).toBe('/compact')
   const models = harness('/model')
-  models.key({ key: 'return' })
-  expect(models.posts.at(-1).text).toBe('/model ')
-  expect(models.posts.at(-1).submit).toBeUndefined()
+  await models.enter()
+  expect(models.sent).toEqual([])
+  expect(models.composer.text).toBe('/model ')
+  expect(models.input().props.value).toBe('/model ')
 })
 
-test('while Claude works, only /stop and /close go, in any case', () => {
+test('a menu item pressed completes the command, and runs one with nothing to pick', async () => {
+  const h = harness('/cle')
+  const clear = h.buttons().find((n) => n.props.key === 'side-menu:/clear ')!
+  await clear.props.onPress()
+  expect(h.sent.at(-1)!.trim()).toBe('/clear')
+  const picker = harness('/mo')
+  await picker
+    .buttons()
+    .find((n) => n.props.key === 'side-menu:/model ')!
+    .props.onPress()
+  expect(picker.sent).toEqual([])
+  expect(picker.composer.text).toBe('/model ')
+  picker.flush()
+  expect(picker.focuses.at(-1)).toBe(picker.input().props.key)
+})
+
+test('while Claude works, only /stop and /close go, in any case', async () => {
   for (const [text, goes] of [
     ['/Stop', true],
     ['/close now', true],
@@ -172,70 +187,189 @@ test('while Claude works, only /stop and /close go, in any case', () => {
     ['and also this', false],
   ] as const) {
     const h = harness(text)
-    h.props.busy = true
-    h.render()
-    h.key({ key: 'return' })
-    expect(!!h.posts.at(-1)?.submit).toBe(goes)
+    h.context.busy = true
+    await h.enter()
+    expect(h.sent.length > 0).toBe(goes)
   }
 })
 
-test('an @ mention offers the matching paths, narrowing the last answer until the next; Tab inserts one', () => {
-  const h = harness('see @gu')
-  h.props.mention = { query: 'gu', paths: ['docs/guide.md', 'src/gum.ts'] }
-  h.key({ key: 'i' })
-  expect(h.posts.at(-1).mention).toBe('gui')
-  const narrowed = JSON.stringify(h.render())
-  expect(narrowed).toContain('+ docs/guide.md')
-  expect(narrowed).not.toContain('+ src/gum.ts')
-  h.props.mention = { query: 'gui', paths: ['docs/guide.md', 'my notes/'] }
-  expect(JSON.stringify(h.render())).toContain('+ my notes/')
-  h.key({ key: 'tab' })
-  expect(h.posts.at(-1)).toMatchObject({ text: 'see @docs/guide.md ' })
-  expect(h.posts.at(-1).mention).toBeUndefined()
+test('an @ mention offers the matching paths, narrowing the last answer until the next; a press inserts one', async () => {
+  const h = harness('', {
+    gu: ['docs/guide.md', 'src/gum.ts'],
+    gui: ['docs/guide.md', 'my notes/'],
+  })
+  h.type('see @gu')
+  await Bun.sleep(0)
+  expect(h.menuRows().join()).toContain('+ src/gum.ts')
+  h.type('see @gui')
+  // The answer for "gu" narrowed until the one for "gui" arrives.
+  expect(h.menuRows().join()).not.toContain('+ src/gum.ts')
+  await Bun.sleep(0)
+  expect(h.menuRows().join()).toContain('+ my notes/')
+  expect(h.lookups).toEqual(['gu', 'gui'])
+  await h
+    .buttons()
+    .find((n) => n.props.key === 'side-menu:@docs/guide.md ')!
+    .props.onPress()
+  expect(h.composer.text).toBe('see @docs/guide.md ')
+  expect(h.sent).toEqual([])
+  expect(h.menuRows()).toEqual([])
 })
 
-test('a folder completes open, quoted when it has a space, and Enter sends as typed', () => {
-  const h = harness('@my')
-  h.props.mention = { query: 'my', paths: ['my notes/'] }
-  h.render()
-  h.key({ key: 'tab' })
-  expect(h.posts.at(-1)).toMatchObject({ text: '@"my notes/', mention: 'my notes/' })
-  h.props.mention = { query: 'my notes/', paths: ['my notes/plan.md'] }
-  h.render()
-  h.key({ key: 'return' })
-  expect(h.posts.at(-1).submit.text).toBe('@"my notes/')
+test('a folder completes open, quoted when it has a space, and Enter sends a mention as typed', async () => {
+  const h = harness('', { my: ['my notes/'] })
+  h.type('@my')
+  await Bun.sleep(0)
+  await h
+    .buttons()
+    .find((n) => n.props.key === 'side-menu:@"my notes/')!
+    .props.onPress()
+  expect(h.composer.text).toBe('@"my notes/')
+  await h.enter()
+  expect(h.sent).toEqual(['@"my notes/'])
 })
 
-test('a long menu shows where its selection is in the rule above it, not on a row of its own', () => {
-  const h = harness('@')
-  h.props.mention = { query: '', paths: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] }
-  h.key({ key: 'down' })
-  const texts = nodes(h.render())
-    .filter((n) => n.tag === 'Text')
-    .map((n) => n.children.join(''))
-  const rule = texts.find((text) => text.startsWith('─') && /\d\/\d/.test(text))
-  expect(rule).toEndWith('─ 2/8 ─')
-  expect(rule).toHaveLength(texts[0].length)
-  expect(texts.filter((text) => text.includes('2/8'))).toHaveLength(1)
+test('Up from the field steps back through history, Down returns to the draft', async () => {
+  const h = harness()
+  for (const text of ['one', 'two']) {
+    h.type(text)
+    await h.enter()
+  }
+  h.type('draft')
+  const field = h.input().props.key
+  h.composer.focused(field)
+  // Up from the first row moves the ring to the history control above the field.
+  expect(h.buttons().some((n) => n.props.key === historyKey)).toBe(true)
+  expect(h.composer.redirect(historyKey)).toBe(true)
+  expect(h.input().props.value).toBe('two')
+  expect(h.composer.redirect(historyKey)).toBe(true)
+  expect(h.input().props.value).toBe('one')
+  expect(h.composer.redirect(historyKey)).toBe(true)
+  expect(h.input().props.value).toBe('one')
+  // Down past the last row moves it to whatever is below.
+  expect(h.composer.redirect('stop-side')).toBe(true)
+  expect(h.input().props.value).toBe('two')
+  expect(h.composer.redirect('stop-side')).toBe(true)
+  expect(h.input().props.value).toBe('draft')
+  expect(h.composer.redirect('stop-side')).toBe(false)
+})
+
+test('the ring leaving the field otherwise is not a history step', async () => {
+  const h = harness()
+  h.type('sent')
+  await h.enter()
+  h.composer.focused('allow-1')
+  expect(h.composer.redirect(historyKey)).toBe(false)
+  h.composer.focused(h.input().props.key)
+  expect(h.composer.redirect('allow-1')).toBe(false)
+  h.type('edited')
+  expect(h.composer.redirect('stop-side')).toBe(false)
+})
+
+test('a long menu follows the ring, keeping one item past it, and says where it is', () => {
+  const h = harness('', { '': ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] })
+  h.type('@')
+  return Bun.sleep(0).then(() => {
+    expect(h.menuRows()).toHaveLength(6)
+    h.composer.focused('side-menu:@b ')
+    const texts = nodes(h.render())
+      .filter((n) => n.tag === 'Text')
+      .map((n) => n.children.join(''))
+    const rule = texts.find((text) => /\d\/\d/.test(text))!
+    expect(rule).toEndWith('─ 2/8 ─')
+    expect(rule).toHaveLength(50)
+    h.composer.focused('side-menu:@f ')
+    expect(h.menuRows().at(-1)).toContain('+ g')
+    h.composer.focused('side-menu:@g ')
+    expect(h.menuRows().at(-1)).toContain('+ h')
+    h.composer.focused('side-menu:@c ')
+    expect(h.menuRows()[0]).toContain('+ b')
+  })
 })
 
 test('the /effort menu marks the current level and lines up its descriptions', () => {
-  expect(menuRows(harness('/effort ').render())).toEqual([
-    '› low    ',
-    '  medium ',
-    '  high ✓ ',
-    '  xhigh  ',
-    '  max    ',
-    '  auto   ',
+  expect(harness('/effort ').menuRows()).toEqual([
+    'low    ',
+    'medium ',
+    'high ✓ ',
+    'xhigh  ',
+    'max    ',
+    'auto   ',
   ])
 })
 
 test('a label too long for the description column shifts only its own row', () => {
-  const h = harness('/')
+  const h = harness()
   const long = 'a-very-long-project-skill-name'
-  h.props.commands = [
+  h.context.commands = [
     { name: 'help', description: 'Help', argumentHint: '' },
     { name: long, description: 'Skill', argumentHint: '' },
   ]
-  expect(menuRows(h.render())).toEqual([`› ${'/help'.padEnd(24)} `, `  /${long} `])
+  h.type('/')
+  expect(h.menuRows()).toEqual([`${'/help'.padEnd(24)} `, `/${long} `])
+})
+
+test('reset empties the field, its history and its menu', async () => {
+  const h = harness('kept')
+  await h.enter()
+  h.type('/he')
+  h.composer.reset()
+  expect(h.composer.text).toBe('')
+  expect(h.composer.history).toEqual([])
+  expect(h.menuRows()).toEqual([])
+  expect(h.buttons()).toEqual([])
+})
+
+test('a drawing lists its focusable elements in ring order, in any element shape', () => {
+  const tree = {
+    tag: 'Box',
+    props: {},
+    children: [
+      { type: 'Button', props: { key: 'tool-1' } },
+      [
+        { tag: 'Text', props: {}, children: ['x'] },
+        { tag: 'Button', props: { key: 'allow' } },
+      ],
+      { tag: 'Box', props: {}, children: [{ tag: 'Input', props: { key: 'field' } }] },
+      { tag: 'Button', props: { key: 'stop' } },
+    ],
+  }
+  expect([...focusablePositions(tree)]).toEqual([
+    ['tool-1', 0],
+    ['allow', 1],
+    ['field', 2],
+    ['stop', 3],
+  ])
+})
+
+test('an element appearing above the ring puts the ring back on its element', () => {
+  const h = harness()
+  const draw = (above: number) => ({
+    tag: 'Box',
+    props: {},
+    children: [
+      ...Array.from({ length: above }, (_, i) => ({ tag: 'Button', props: { key: `b${i}` } })),
+      h.input(),
+    ],
+  })
+  h.composer.keepRing(draw(1), true)
+  h.composer.focused(h.input().props.key)
+  h.composer.keepRing(draw(1), true)
+  expect(h.timers).toHaveLength(0)
+  h.composer.keepRing(draw(2), true)
+  h.flush()
+  expect(h.focuses).toEqual([h.input().props.key])
+  // Not while the pane does not have the keyboard.
+  h.composer.keepRing(draw(3), false)
+  expect(h.timers).toHaveLength(0)
+  // A button holding the ring is kept too.
+  h.composer.focused('b1')
+  h.composer.keepRing(draw(4), true)
+  expect(h.timers).toHaveLength(0)
+  h.composer.keepRing(
+    { tag: 'Box', props: {}, children: [{ tag: 'Button', props: { key: 'new' } }, draw(4)] },
+    true,
+  )
+  h.flush()
+  expect(h.focuses.at(-1)).toBe('b1')
 })

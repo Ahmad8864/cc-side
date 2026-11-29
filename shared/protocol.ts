@@ -51,8 +51,6 @@ export type Activity = {
   phase: 'requesting' | 'thinking' | 'responding' | 'tool' | 'compacting' | 'stopping'
   startedAt: number
 }
-export type Submission = { id: string; text: string }
-export type Receipt = { id: string; accepted: boolean }
 export type ChatState = {
   revision: number
   status: 'starting' | 'ready' | 'working' | 'permission' | 'error' | 'closed'
