@@ -9,6 +9,12 @@ import { declarationsFile, declarationsVersion, upstreamFile, upstreamNote } fro
 // person owns. Load an empty mod from a temporary folder, with a temporary configuration,
 // in print mode with no prompt: Claude loads the mod, then exits on the missing prompt
 // before any model request, so this needs no account and spends nothing.
+//
+// Recent Claude Code (2.1.332 here) needs two settings for that. Print mode lays declarations
+// only for --plugin-dir folders it watches, and it watches none unless
+// CLAUDE_CODE_PLUGIN_DIR_WATCH is on. And a person's hooks modules wait for a remotely
+// fetched rollout switch, which may not answer before the missing prompt ends the run;
+// with feature flags off there is no switch to wait for, so the mod loads at once.
 
 const probe = {
   '.claude-plugin/plugin.json': JSON.stringify({ name: 'mod-types' }),
@@ -35,6 +41,8 @@ try {
   const env: Record<string, string | undefined> = {
     ...process.env,
     CLAUDE_CONFIG_DIR: join(temporary, 'config'),
+    CLAUDE_CODE_PLUGIN_DIR_WATCH: '1',
+    CLAUDE_CODE_DISABLE_FEATURE_FLAGS: '1',
   }
   // Start a session of its own, even when run from inside another Claude session.
   for (const name of sessionEnv) delete env[name]
