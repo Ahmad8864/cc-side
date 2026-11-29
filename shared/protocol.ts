@@ -81,6 +81,8 @@ export type StartOptions = {
   canEdit?: boolean
   // The side's messages before a refresh, shown again and summarized for Claude.
   carried?: ChatMessage[]
+  // Whether the carried messages are a closed side chat's, opened again with /side reopen.
+  reopened?: boolean
   // Set by the helper as it starts: the Claude that started it, and its executable.
   ownerPid?: number
   claudePath?: string

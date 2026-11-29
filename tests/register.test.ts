@@ -444,7 +444,7 @@ test('terminal resize updates the existing pane once, without focus or conversat
   await h.submit('first', 1, 'Keep this conversation')
   const before = await h.editor()
   await h.render(120)
-  expect(h.opens.at(-1)).toEqual({ id: 'side', title: 'Side chat', columns: 52 })
+  expect(h.opens.at(-1)).toEqual({ id: 'side', title: 'Side chat', columns: 45 })
   const calls = h.opens.length
   // Further renders and a user-adjusted pane width do not undo a manual resize.
   const after = await h.render(120, 60)
@@ -686,6 +686,7 @@ test('/insert and /copy share the last reply without buttons under every reply',
   })
   await h.command()
   expect((await h.render()).filter((n) => n.tag === 'Button').map((n) => n.props.key)).toEqual([
+    'zoom-side',
     'edit-side',
   ])
   expect((await h.submit('first', 1, '/insert')).props.receipt.accepted).toBe(true)
@@ -899,4 +900,95 @@ test('startup forwards effective security settings without copying credentials o
   expect(JSON.stringify(h.launchOptions[0])).not.toContain('test-only')
   expect(h.launchOptions[0].securitySettings).not.toHaveProperty('hooks')
   expect(h.launchOptions[0].model).toBe('sonnet')
+})
+
+test("the header shows what main's own loop is doing, and when main needs the person", async () => {
+  const h = await harness()
+  await h.command()
+  const header = async () => JSON.stringify(await h.render())
+  expect(await header()).toContain('main idle')
+  await h.invoke('turn.start', { turnId: 't', text: 'Go' })
+  expect(await header()).toContain('main working')
+  // A subagent's turns and asks are not main's.
+  await h.invoke('classic.PermissionRequest', { agent_id: 'worker', tool_name: 'Bash' })
+  await h.invoke('turn.complete', { agentId: 'worker' })
+  expect(await header()).toContain('main working')
+  await h.invoke('classic.PermissionRequest', { tool_name: 'Bash' })
+  expect(await header()).toContain('main needs you')
+  await h.invoke('classic.PostToolUseFailure', { tool_name: 'Bash' })
+  expect(await header()).toContain('main working')
+  await h.invoke('turn.complete', {})
+  expect(await header()).toContain('main idle')
+})
+
+test('/zoom and the header button switch between the usual and the wide pane width', async () => {
+  const h = await harness()
+  await h.command()
+  expect(h.opens.at(-1).columns).toBe(64)
+  expect((await h.submit('first', 1, '/zoom')).props.receipt.accepted).toBe(true)
+  expect(h.opens.at(-1)).toEqual({ id: 'side', title: 'Side chat', columns: 81 })
+  const zoom = async () => (await h.render()).find((n) => n.props.key === 'zoom-side')!
+  expect((await zoom()).props.label).toBe('narrow')
+  await (await zoom()).props.onPress()
+  expect(h.opens.at(-1).columns).toBe(64)
+  expect(h.requests.some((r) => r.path === '/send')).toBe(false)
+  // The width chosen lasts for the session: a resize and a new side chat keep it.
+  await h.submit('first', 2, '/zoom')
+  await h.render(150)
+  expect(h.opens.at(-1).columns).toBe(67)
+  await h.command('close')
+  await h.command()
+  expect(h.opens.at(-1).columns).toBe(81)
+})
+
+test('/side inside the side chat says it is open already instead of reaching Claude', async () => {
+  const h = await harness()
+  await h.command()
+  expect((await h.submit('first', 1, '/side what now?')).props.receipt.accepted).toBe(true)
+  expect(h.requests.some((r) => r.path === '/send')).toBe(false)
+  expect(h.starts()).toBe(1)
+  expect(JSON.stringify(await h.render())).toContain('Already in the side chat')
+})
+
+test('/side reopen brings back the last closed discussion in a fresh fork of main', async () => {
+  const messages: ChatState['messages'] = [
+    { id: 'q', role: 'user', text: 'Why?' },
+    { id: 'a', role: 'assistant', text: 'Because.' },
+    { id: 'n', role: 'notice', text: 'Interrupted' },
+  ]
+  const h = await harness({ messages, model: 'claude-sonnet-5', effort: 'low' })
+  expect((await h.command('reopen')).text).toContain('no closed side chat')
+  await h.command()
+  expect((await h.command('reopen')).text).toContain('open already')
+  expect((await h.command('close')).text).toContain('/side reopen')
+  expect(await h.command('reopen')).toEqual({})
+  expect(h.launchOptions[1]).toMatchObject({
+    model: 'claude-sonnet-5',
+    effort: 'low',
+    canEdit: false,
+    reopened: true,
+    carried: messages.slice(0, 2),
+  })
+  // Reopened once; a plain /side after closing again starts fresh.
+  await h.command('close')
+  await h.command()
+  expect(h.launchOptions[2].carried).toBeUndefined()
+})
+
+test('a side chat closed before anything was said keeps the earlier one to reopen', async () => {
+  const h = await harness()
+  await h.command()
+  await h.submit('first', 1, 'Keep me')
+  await h.command('close')
+  await h.command()
+  expect((await h.command('close')).text).toContain('/side reopen')
+  await h.command('reopen')
+  expect(h.launchOptions[2].carried).toEqual([{ id: '1:first:1', role: 'user', text: 'Keep me' }])
+})
+
+test('a side chat from a conversation that /clear ended is not reopened', async () => {
+  const h = await harness({ messages: [{ id: 'q', role: 'user', text: 'Old' }] })
+  await h.command()
+  await h.invoke('session.end', { reason: 'clear' })
+  expect((await h.command('reopen')).text).toContain('no closed side chat')
 })

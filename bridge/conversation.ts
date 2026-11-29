@@ -62,13 +62,13 @@ export class Conversation {
     this.state.effort = options.effort ?? 'auto'
     this.state.canEdit = options.canEdit ?? false
     if (options.carried?.length) {
-      this.earlier = earlierDiscussion(options.carried)
+      this.earlier = earlierDiscussion(options.carried, options.reopened)
       this.state.messages = [
         ...options.carried,
         {
           id: randomUUID(),
           role: 'notice',
-          text: "Refreshed with the main chat's latest context",
+          text: `${options.reopened ? 'Reopened' : 'Refreshed'} with the main chat's latest context`,
         },
       ]
     }

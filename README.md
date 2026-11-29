@@ -3,7 +3,8 @@
 A side chat for Claude Code. Run `/side` to open a second conversation next to your
 main one. It knows everything your main chat knows, so you can ask a quick question,
 dig into some code, or try an idea while Claude keeps working, without any of it
-landing in your main conversation. Closing the side chat throws it away.
+landing in your main conversation. Closing the side chat ends it; `/side reopen` brings
+back its discussion until the main chat is cleared.
 
 ![cc-side demo: looking into code in the side chat while Claude keeps working in the main chat, then sending a request back.](docs/cc-side-demo.gif)
 
@@ -41,8 +42,10 @@ or later (or Bun), and a terminal window at least 110 characters wide.
 | `/refresh`              | Catch up with the main chat without losing your side conversation                           |
 | `/insert`               | Put the last reply into the main chat's input box                                           |
 | `/copy`                 | Copy the last reply                                                                         |
+| `/zoom`                 | Widen the side chat, or narrow it again (or click wide / narrow in its header)              |
 | `/stop`                 | Stop Claude mid-reply (or click Stop)                                                       |
-| `/close`                | Close the side chat and throw it away (or click ×)                                          |
+| `/close`                | Close the side chat (or click ×). `/side reopen` brings back its discussion                 |
+| `/side reopen`          | In the main chat: open the last closed side chat again, caught up with the main chat        |
 
 ## Good to know
 
@@ -54,10 +57,13 @@ or later (or Bun), and a terminal window at least 110 characters wide.
   approval rules, so one you've allowed could still change files.
 - **Both chats share your project folder,** so file changes stay after you close the
   side chat.
+- **The header shows what the main chat is doing:** idle, working, or needing you to
+  answer an approval there.
 - **It's cheap.** Opening the side chat is free, and it reuses your main chat's cache
   when both use the same model and effort.
 - **The panel resizes with your terminal,** unless you've set its width yourself in
-  Claude Code.
+  Claude Code; then `/zoom` can't change it either. Claude Code docks a panel at 45% of
+  the terminal at most, which is as wide as `/zoom` goes.
 
 ## Known limitations
 
