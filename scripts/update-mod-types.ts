@@ -35,6 +35,10 @@ try {
   const env: Record<string, string | undefined> = {
     ...process.env,
     CLAUDE_CONFIG_DIR: join(temporary, 'config'),
+    // Write declarations for a --plugin-dir mod, and use the CLI's built-in defaults
+    // rather than remote feature flags, so the result depends only on the version.
+    CLAUDE_CODE_PLUGIN_DIR_WATCH: '1',
+    CLAUDE_CODE_DISABLE_FEATURE_FLAGS: '1',
   }
   // Start a session of its own, even when run from inside another Claude session.
   for (const name of sessionEnv) delete env[name]
