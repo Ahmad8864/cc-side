@@ -18,8 +18,8 @@ import type { Answers } from './permissions.tsx'
 export type BridgePath = '/state' | '/send' | '/permission' | '/edit' | '/stop' | '/close'
 export type StartChoices = Partial<Pick<StartOptions, 'model' | 'effort' | 'canEdit' | 'carried'>>
 
-/** What the side chat needs from Claude. The hook module provides it, since only it may use `$`. */
-type Host = {
+/** What the side chat needs from Claude; `createHost` in host.ts builds it from `$`. */
+export type Host = {
   options: (choices: StartChoices) => Promise<StartOptions>
   start: (options: StartOptions) => Promise<Endpoint>
   request: (endpoint: Endpoint, path: BridgePath, body?: unknown) => Promise<ChatState>
