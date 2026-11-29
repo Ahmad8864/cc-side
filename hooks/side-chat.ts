@@ -37,6 +37,8 @@ type Host = {
   // Resolves to why main's prompt refused the text, or undefined once it holds it.
   insertInMain: (text: string) => Promise<string | undefined>
   copy: (text: string) => Promise<boolean>
+  // A native notification through the person's own channel, for when they are in main.
+  notify: (text: string, key: string) => void
   // The project's files relative to its folder, as git lists them; none outside a repository.
   listFiles: () => Promise<string[]>
 }
@@ -49,6 +51,10 @@ type ComposerPost = {
   submit?: Submission
   mention?: string
 }
+
+// Why /insert cannot reach main's prompt while a dialog there has the keyboard.
+export const coveredPrompt =
+  'A dialog in the main chat has the keyboard. Answer it, then try again.'
 
 const empty = (): ChatState => ({
   revision: -1,
@@ -72,6 +78,11 @@ export class SideChat {
   // Whether the pane scrolls to new output; scrolling up stops it.
   follow = true
   mainEffort: EffortLevel | undefined
+  // Whether the person last typed here rather than in main's prompt. The pane's own
+  // isFocused cannot say: it turns false once the composer has the keyboard.
+  personHere = true
+  // Whether a dialog in main has taken the keys from main's prompt, as the pane was last drawn.
+  promptCovered = false
   private connection = 0
   private endpoint: Endpoint | undefined
   private connecting = false
@@ -95,6 +106,9 @@ export class SideChat {
   // Main replies that finished since the side forked, and a refresh in flight.
   private mainAhead = 0
   private refreshing = false
+  // Why this side chat's composer failed to draw, if it did; the pane then draws a plain field.
+  private composerFault: { generation: number; reason: string } | undefined
+  private plainDraft = ''
   private readonly events: unknown[] = []
   private writes = Promise.resolve()
 
@@ -148,13 +162,60 @@ export class SideChat {
       activity: state.status === 'working' ? (state.activity ?? null) : null,
       columns: this.composerColumns,
       maxRows: Math.max(2, Math.min(8, Math.floor(this.composerRows / 4))),
-      commands: state.commands ?? localCommands,
+      commands: (state.commands ?? localCommands).map((command) =>
+        command.name === 'insert' && this.promptCovered
+          ? {
+              ...command,
+              description: 'Unavailable while a dialog in main has the keyboard',
+              unavailable: true,
+            }
+          : command,
+      ),
       models: state.models ?? [],
       model: state.model ?? '',
       effort: state.effort ?? '',
       canEdit: state.canEdit ?? false,
       mention: this.mention,
     }
+  }
+
+  /** Why the composer failed to draw, while this side chat lasts; undefined while it works. */
+  get composerFailure() {
+    return this.composerFault?.generation === this.generation
+      ? this.composerFault.reason
+      : undefined
+  }
+
+  /** Notes that this side chat's composer failed, so the pane draws a plain field instead. */
+  composerFailed(reason: string) {
+    this.composerFault = { generation: this.generation, reason }
+    this.trace('side.composer-fault', reason)
+  }
+
+  /** The plain field's text, kept across redraws, and what Enter in it does. */
+  get plainText() {
+    return this.plainDraft
+  }
+  typedPlain(text: string) {
+    this.plainDraft = text
+  }
+  async submitPlain(text: string) {
+    const reason = await this.ask(text)
+    if (reason) this.notify(reason)
+    else this.plainDraft = ''
+    this.host.invalidate()
+  }
+
+  /** Starts a new side chat's draft with a quote of text selected in main. */
+  quote(text: string) {
+    const trimmed = text.trim()
+    if (this.opened || this.draft || !trimmed) return
+    const quoted = trimmed
+      .slice(0, messageLimit / 2)
+      .split('\n')
+      .map((line) => (line ? `> ${line}` : '>'))
+      .join('\n')
+    this.draft = `${quoted}\n\n`
   }
 
   resizeComposer(columns: number, rows: number) {
@@ -177,6 +238,7 @@ export class SideChat {
   /** Takes a composer post: its draft, and a send to acknowledge once. */
   async receive(data: unknown): Promise<{ props?: ComposerProps }> {
     if (!isPost(data, this.generation)) return {}
+    this.personHere = true
     const submission = data.submit
     if (!submission || !this.receipts.get(submission.id)?.accepted) this.draft = data.text
     if (submission && isSubmission(submission, this.generation, data.instance)) {
@@ -356,10 +418,26 @@ export class SideChat {
 
   // Takes the helper's newer state, remembering its edit setting for new side chats.
   private update(next: ChatState) {
+    const previous = this.state
     this.state = next
+    this.notifyChanges(previous, next)
     if (next.canEdit === undefined || next.canEdit === this.savedEditing) return
     this.savedEditing = next.canEdit
     void this.host.saveEditing(this.savedEditing)
+  }
+
+  // Tells the person in main, natively, that the side chat finished or needs an approval.
+  private notifyChanges(previous: ChatState, next: ChatState) {
+    if (this.personHere || previous.revision < 0) return
+    const seen = new Set(previous.permissions.map((permission) => permission.id))
+    const asked = next.permissions.find((permission) => !seen.has(permission.id))
+    if (asked)
+      this.host.notify(
+        `The side chat is waiting for your approval: ${asked.tool}`,
+        `approval-${asked.id}`,
+      )
+    else if (previous.status === 'working' && next.status === 'ready')
+      this.host.notify('The side chat finished its reply.', 'reply')
   }
 
   private notify(message: string) {
@@ -471,6 +549,7 @@ export class SideChat {
     // Side command output such as /help is not Claude's reply.
     const reply = this.state.messages.findLast((m) => m.role === 'assistant' && !m.local && m.text)
     if (!reply) this.notify('There is no reply to share yet.')
+    else if (command === 'insert' && this.promptCovered) this.notify(coveredPrompt)
     else if (command === 'insert')
       this.notify(
         (await this.host.insertInMain(reply.text)) ??

@@ -9,7 +9,7 @@ landing in your main conversation. Closing the side chat throws it away.
 
 ## Quick start
 
-Works on macOS, Linux, and Windows. You'll need Claude Code 2.1.287 or later, Node.js 18
+Works on macOS, Linux, and Windows. You'll need Claude Code 2.1.323 or later, Node.js 18
 or later (or Bun), and a terminal window at least 110 characters wide.
 
 1. Install the plugin:
@@ -22,6 +22,7 @@ or later (or Bun), and a terminal window at least 110 characters wide.
 2. In Claude Code, run `/tui fullscreen` to switch to the fullscreen view. You only need
    to do this once.
 3. Run `/side` to open the side chat, or `/side <question>` to open it and ask right away.
+   Select text in the main chat first, and `/side` starts your message with it quoted.
 
 ## Using the side chat
 
@@ -56,6 +57,8 @@ or later (or Bun), and a terminal window at least 110 characters wide.
   side chat.
 - **It's cheap.** Opening the side chat is free, and it reuses your main chat's cache
   when both use the same model and effort.
+- **You get a notification** when a side reply finishes or needs your approval while you're
+  in the main chat, through your usual Claude Code notification setting.
 - **The panel resizes with your terminal,** unless you've set its width yourself in
   Claude Code.
 
@@ -69,7 +72,7 @@ or later (or Bun), and a terminal window at least 110 characters wide.
   session, command-line tool limits, and later mode changes may not carry over.
 - **`/side <question>` doesn't wait if the side chat is busy;** your question goes back
   to your input box.
-- **It's still early.** It's mostly used on macOS and tested with Claude Code 2.1.287,
+- **It's still early.** It's mostly used on macOS and tested with Claude Code 2.1.332,
   whose mod APIs can change between releases. Very long chats, attachments, and less
   common terminals haven't been tested much.
 

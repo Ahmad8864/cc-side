@@ -87,6 +87,8 @@ export type Completion = {
   execute?: boolean
   // Enter completes the command and opens its picker instead of sending.
   opensPicker?: boolean
+  // Drawn dim: the command is listed but cannot run right now.
+  unavailable?: boolean
   // The part of the draft the value replaces, when it is not the whole draft.
   replaces?: { start: number; end: number }
 }
@@ -144,5 +146,6 @@ export function completions(
       label: `/${c.name}`,
       description: c.description,
       ...(pickers.includes(c.name) ? { opensPicker: true } : {}),
+      ...(c.unavailable ? { unavailable: true } : {}),
     }))
 }

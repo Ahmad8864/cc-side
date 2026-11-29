@@ -10,7 +10,7 @@ import { isSupportedClaude, oldestSupportedClaude } from '../shared/claude-versi
 import { errorMessage } from '../shared/errors.ts'
 import { effortLevels } from '../shared/models.ts'
 import { renderPane } from './pane.tsx'
-import { SideChat, type BridgePath, type StartChoices } from './side-chat.ts'
+import { coveredPrompt, SideChat, type BridgePath, type StartChoices } from './side-chat.ts'
 
 const PANE = 'side'
 // The open side chat's helper, which a hot reload of this module would otherwise lose.
@@ -51,6 +51,9 @@ export const register: Register = (on) => {
       },
       insertInMain: async (text) => fillRefusal(await $.prompt.fill({ text, mode: 'insert' })),
       copy: async (text) => (await $.ui.copy({ text })).isCopied,
+      notify: (text, key) => {
+        void $.ui.notify(text, { title: 'Side chat', key }).catch(() => {})
+      },
       listFiles: async () => {
         const listing = await $.process.run(['git', 'ls-files', '-z', '-co', '--exclude-standard'])
         return listing.exitCode === 0 ? listing.stdout.split('\0').filter(Boolean) : []
@@ -115,7 +118,13 @@ export const register: Register = (on) => {
         text: `Side chat needs a terminal at least ${MIN_COLUMNS} columns wide; this one is ${columns}. Widen it, then run /side.`,
       }
     }
+    // Bare /side over text selected in main starts the new side chat's draft with it.
+    if (!arg && !chat.opened) {
+      const selected = await $.ui.selection().catch(() => undefined)
+      if (selected) chat.quote(selected.text)
+    }
     chat.opened = true
+    chat.personHere = true
     viewportColumns = columns
     await $.ui.open({
       id: PANE,
@@ -161,11 +170,14 @@ export const register: Register = (on) => {
         })
       }
     }
+    if (e.props.isFocused) chat.personHere = true
+    chat.promptCovered = !!e.props.isPromptCovered
     const elements = await $.ui.resolve(e)
-    const { Client } = elements
+    const { Client, Box, Text, Input } = elements
     chat.focusCautiousPermission()
     const columns = e.props.bodyColumns - 2
     chat.resizeComposer(columns, e.props.scroll.bodyRows)
+    const failure = chat.composerFailure
     return renderPane(
       elements,
       {
@@ -173,7 +185,27 @@ export const register: Register = (on) => {
         width: e.props.bodyColumns,
         columns,
         rows: e.props.scroll.bodyRows,
-        composer: (
+        // If the composer fails to draw, a plain field keeps the side chat usable.
+        composer: failure ? (
+          <Box flexDirection="column" width={columns}>
+            <Text
+              dimColor
+              wrap="truncate-end"
+            >{`Plain input: the editor failed (${failure}).`}</Text>
+            <Input
+              key="side-plain-input"
+              rows={3}
+              autoFocus
+              placeholder="Ask anything…"
+              submitLabel="send"
+              value={chat.plainText}
+              onInput={(text) => chat.typedPlain(text)}
+              onSubmit={(text) => {
+                void chat.submitPlain(text)
+              }}
+            />
+          </Box>
+        ) : (
           <Client
             key={`side-composer-${chat.generation}`}
             module="./composer.tsx"
@@ -189,6 +221,17 @@ export const register: Register = (on) => {
     if (e.requestId !== PANE || e.element !== `side-composer-${chat.generation}` || !chat.opened)
       return next(e)
     return chat.receive(e.data)
+  })
+  on('ui.fault', async ($, e, next) => {
+    // The engine draws the pane again once this returns; it then leaves the composer out.
+    if (e.requestId === PANE && e.element === `side-composer-${chat.generation}`)
+      chat.composerFailed(e.reason)
+    return next(e)
+  })
+  // Typing in main's prompt means the person has gone back to main.
+  on('prompt.edit', async ($, e, next) => {
+    chat.personHere = false
+    return next(e)
   })
   on('turn.complete', async ($, e, next) => {
     if (!e.agentId) chat.mainReplied()
@@ -229,9 +272,7 @@ async function claudeVersion($: EngineInterface) {
 // Why the main prompt did not take text, in words the person can act on.
 function fillRefusal({ isFilled, refusal }: { isFilled: boolean; refusal?: string }) {
   if (isFilled) return undefined
-  return refusal === 'dialog'
-    ? 'A dialog in the main chat has the keyboard. Answer it, then try again.'
-    : 'The main prompt is not available right now.'
+  return refusal === 'dialog' ? coveredPrompt : 'The main prompt is not available right now.'
 }
 
 // Mods requires engine calls to stay in the registered hook module.

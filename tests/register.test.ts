@@ -22,7 +22,7 @@ async function harness({
   permissions = [],
   messages = [],
   env = {},
-  claudeVersion = '2.1.287',
+  claudeVersion = '2.1.332',
   runtimes = { node: 'v22.12.0' },
   files = null,
   ...selection
@@ -45,6 +45,11 @@ async function harness({
   const scrolls: unknown[] = []
   const focuses: unknown[] = []
   const copies: string[] = []
+  const notifications: { text: string; options: any }[] = []
+  // What the person last selected in main, as ui.selection reports it.
+  let selected: string | undefined
+  // The Pane props the engine draws with besides its size.
+  let pane: Record<string, unknown> = { isFocused: true }
   // Why main's prompt refuses text from the side, as prompt.fill reports it.
   let fillRefusal: string | undefined
   let prompt = ''
@@ -129,6 +134,11 @@ async function harness({
         focuses.push(args)
         return {}
       },
+      notify: async (text: string, options: unknown) => {
+        notifications.push({ text, options })
+        return { isSent: true, channel: 'iterm2' }
+      },
+      selection: async () => (selected === undefined ? undefined : { text: selected }),
       copy: async ({ text }: { text: string }) => {
         copies.push(text)
         return { isCopied: true }
@@ -193,7 +203,7 @@ async function harness({
       requestId: 'side',
       surface: 'terminal',
       viewport: { columns: columns - bodyColumns - 1, rows: 48, isFullscreen: true },
-      props: { placement: 'dock', bodyColumns, scroll: { bodyRows: 40 } },
+      props: { placement: 'dock', bodyColumns, scroll: { bodyRows: 40 }, ...pane },
     })
   const render = async (columns = 180, bodyColumns = 78) => nodes(await tree(columns, bodyColumns))
   const editor = async () => (await render()).find((n) => n.tag === 'Client')!
@@ -236,6 +246,23 @@ async function harness({
     scrolls,
     focuses,
     copies,
+    notifications,
+    select: (text: string | undefined) => {
+      selected = text
+    },
+    setPane: (props: Record<string, unknown>) => {
+      pane = props
+    },
+    // Changes what the helper reports at its next poll.
+    setState: (patch: Partial<ChatState>) => {
+      state = { ...state, ...patch, revision: state.revision + 1 }
+    },
+    // Runs the timers due, such as the next poll.
+    tick: async () => {
+      await Bun.sleep(0)
+      for (const timer of timers.splice(0)) timer()
+      await Bun.sleep(0)
+    },
     refuseFill: (refusal: string) => {
       fillRefusal = refusal
     },
@@ -419,7 +446,7 @@ test('a command request failure restores its argument for retry', async () => {
 test('/side asks for a Claude Code update instead of opening on an older engine', async () => {
   for (const [claudeVersion, said] of [
     ['2.1.284', 'this is 2.1.284'],
-    [null, 'needs Claude Code 2.1.287 or later.'],
+    [null, 'needs Claude Code 2.1.323 or later.'],
   ] as const) {
     const h = await harness({ claudeVersion })
     expect((await h.command()).text).toContain(said)
@@ -648,12 +675,12 @@ test('long messages, approvals, and histories stay within the pane drawing limit
   })
   await h.command()
   const tree = await h.tree()
-  const strings = nodes(tree).flatMap((n) =>
-    [...n.children, n.props.text, n.props.source].filter((c) => typeof c === 'string'),
-  )
   expect(JSON.stringify(tree).length).toBeLessThan(100000)
-  expect(Math.max(...strings.map((s) => s.length))).toBeLessThanOrEqual(10000)
   expect(JSON.stringify(tree)).toContain('Latest answer')
+  // Strings of any length draw now, so a long reply is one Markdown, not pieces.
+  expect(
+    nodes(tree).filter((n) => n.tag === 'Markdown' && n.props.text.startsWith('Latest answer')),
+  ).toHaveLength(1)
   expect(JSON.stringify(tree)).toContain('earlier messages hidden')
   expect(nodes(tree).find((n) => n.tag === 'Code')!.props.source.length).toBeLessThanOrEqual(6000)
   expect(nodes(tree).some((n) => n.tag === 'Client')).toBe(true)
@@ -899,4 +926,109 @@ test('startup forwards effective security settings without copying credentials o
   expect(JSON.stringify(h.launchOptions[0])).not.toContain('test-only')
   expect(h.launchOptions[0].securitySettings).not.toHaveProperty('hooks')
   expect(h.launchOptions[0].model).toBe('sonnet')
+})
+
+test('/insert is dimmed and refused up front while a dialog in main has the keyboard', async () => {
+  const h = await harness({
+    messages: [{ id: 'a', role: 'assistant', text: 'Run the migration first.' }],
+  })
+  await h.command()
+  h.setPane({ isFocused: true, isPromptCovered: true })
+  const insert = (await h.editor()).props.props.commands.find((c: any) => c.name === 'insert')
+  expect(insert.unavailable).toBe(true)
+  await h.submit('first', 1, '/insert')
+  expect(JSON.stringify(await h.render())).toContain('A dialog in the main chat has the keyboard')
+  expect(h.prompt()).toBe('')
+  h.setPane({ isFocused: true })
+  const uncovered = (await h.editor()).props.props.commands.find((c: any) => c.name === 'insert')
+  expect(uncovered.unavailable).toBeUndefined()
+  await h.submit('first', 2, '/insert')
+  expect(h.prompt()).toBe('Run the migration first.')
+})
+
+test('a finished reply or a new approval notifies once the person has gone back to main', async () => {
+  const h = await harness()
+  await h.command()
+  await h.render()
+  await h.tick()
+  h.setState({ status: 'working' })
+  await h.tick()
+  h.setState({ status: 'ready' })
+  await h.tick()
+  expect(h.notifications).toEqual([])
+
+  // The pane reads as unfocused while its composer has the keyboard; typing in main is the signal.
+  h.setPane({ isFocused: false })
+  await h.render()
+  h.setState({ status: 'working' })
+  await h.tick()
+  h.setState({ status: 'ready' })
+  await h.tick()
+  expect(h.notifications).toEqual([])
+  await h.invoke('prompt.edit', { text: '', cursor: 0, start: 0, end: 0, inputText: 'x' })
+  h.setState({ status: 'working' })
+  await h.tick()
+  const permission = { id: 'p1', tool: 'Bash', input: { command: 'ls' } }
+  h.setState({ status: 'permission', permissions: [permission] })
+  await h.tick()
+  h.setState({ status: 'permission' })
+  await h.tick()
+  h.setState({ status: 'working', permissions: [] })
+  await h.tick()
+  h.setState({ status: 'ready' })
+  await h.tick()
+  expect(h.notifications.map((n) => [n.text, n.options.key])).toEqual([
+    ['The side chat is waiting for your approval: Bash', 'approval-p1'],
+    ['The side chat finished its reply.', 'reply'],
+  ])
+  expect(h.notifications[0].options.title).toBe('Side chat')
+  // Typing in the side chat again silences them.
+  await h.type('first', 1, 'Next question')
+  h.setState({ status: 'working' })
+  await h.tick()
+  h.setState({ status: 'ready' })
+  await h.tick()
+  expect(h.notifications).toHaveLength(2)
+})
+
+test('bare /side quotes the text selected in main into a new side chat draft', async () => {
+  const h = await harness()
+  h.select('function migrate() {\n\n  return 1\n}')
+  await h.command()
+  expect((await h.editor()).props.props.seed).toBe(
+    '> function migrate() {\n>\n>   return 1\n> }\n\n',
+  )
+  // An open side chat keeps its own draft, and /side <question> never quotes.
+  h.select('something else')
+  await h.command()
+  await h.command('A question')
+  expect(h.requests.find((r) => r.path === '/send')!.body.text).toBe('A question')
+})
+
+test('if the composer fails, the pane draws a plain field that still sends', async () => {
+  const h = await harness()
+  await h.command()
+  const client = await h.editor()
+  await h.invoke('ui.fault', {
+    surface: 'terminal',
+    component: 'Pane',
+    requestId: 'side',
+    element: client.props.key,
+    module: 'hooks/composer.tsx',
+    phase: 'load',
+    reason: 'SyntaxError',
+  })
+  const tree = await h.render()
+  expect(tree.some((n) => n.tag === 'Client')).toBe(false)
+  expect(JSON.stringify(tree)).toContain('the editor failed (SyntaxError)')
+  const input = tree.find((n) => n.tag === 'Input')!
+  input.props.onInput('Plain question')
+  input.props.onSubmit('Plain question')
+  await Bun.sleep(0)
+  expect(h.requests.find((r) => r.path === '/send')!.body.text).toBe('Plain question')
+  expect((await h.render()).find((n) => n.tag === 'Input')!.props.value).toBe('')
+  // A new side chat tries the composer again.
+  await h.command('close')
+  await h.command()
+  expect((await h.render()).some((n) => n.tag === 'Client')).toBe(true)
 })

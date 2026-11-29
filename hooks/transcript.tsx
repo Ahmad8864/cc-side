@@ -1,7 +1,7 @@
 import type { Elements, RenderElement } from 'claude-code'
 import type { ChatMessage } from '../shared/protocol.ts'
 import { layout } from '../shared/editor.ts'
-import { clip, splitText, treeLimit } from '../shared/limits.ts'
+import { clip, treeLimit } from '../shared/limits.ts'
 import { toolDisplay } from '../shared/tool-display.ts'
 
 type MessageView = {
@@ -88,24 +88,18 @@ export function renderMessages(
           <Box>
             <Text color="claude">❯ </Text>
             <Box flexDirection="column" width={columns - 2}>
-              {splitText(
-                layout(text, columns - 3)
+              <Text wrap="wrap">
+                {layout(text, columns - 3)
                   .map((line) => line.glyphs.map((g) => g.text).join(''))
-                  .join('\n'),
-              ).map((part, index) => (
-                <Text key={`${message.id}-${index}`} wrap="wrap">
-                  {part}
-                </Text>
-              ))}
+                  .join('\n')}
+              </Text>
             </Box>
           </Box>
         ) : (
           <Box>
             <Text>⏺ </Text>
             <Box flexDirection="column" width={columns - 2}>
-              {splitText(text || '…').map((part, index) => (
-                <Markdown key={`${message.id}-${index}`} text={part} />
-              ))}
+              <Markdown text={text || '…'} />
             </Box>
           </Box>
         )}
