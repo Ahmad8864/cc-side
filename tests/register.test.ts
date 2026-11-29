@@ -29,8 +29,15 @@ async function harness({
 }: Setup = {}) {
   const handlers = new Map<string, (...args: any[]) => any>()
   // Registering again replaces every hook with a fresh module, as a hot reload does.
+  // Render hooks for other components than the Pane are keyed by theirs (`ui.render:AgentRow`).
   const load = () =>
-    register(((name: string, ...args: any[]) => handlers.set(name, args.at(-1))) as any, {})
+    register(
+      ((name: string, ...args: any[]) => {
+        const component = args.length > 1 ? args[0]?.component : undefined
+        handlers.set(component && component !== 'Pane' ? `${name}:${component}` : name, args.at(-1))
+      }) as any,
+      {},
+    )
   load()
   let starts = 0,
     gitRuns = 0,

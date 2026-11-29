@@ -51,6 +51,21 @@ Keep the editor's layout position stable; changing its ancestors can reset focus
 Client posts are coalesced, so complete snapshots and send acknowledgements
 prevent dropped or duplicate messages.
 
+## In-engine side chat (experimental)
+
+`CC_SIDE_FORK=1` in Claude's environment runs the side chat as a fork inside Claude Code
+instead of the Agent SDK helper: no helper process, no Node.js or Bun, no copied settings.
+`hooks/fork-chat.ts` answers the helper's protocol, so the pane and `SideChat` are unchanged.
+It forks main with `$.agent.spawn({ subagentType: "fork" })`, keeps the fork's report out of
+main at `agent.report`, sends follow-ups with `$.session.send`, streams and switches model
+and effort at `turn.step`, and refuses edits at `tool.check` while read-only. Tested with
+Claude Code 2.1.332 only. Its limits for now:
+
+- Approvals appear in the main chat's dialog; the pane says so. A `tool.check` hook can't
+  wait for a click in the pane: it is skipped after 10 seconds of its own time.
+- Claude Code's own commands and skills can't run in the side chat.
+- A hot reload of the hook module loses the open side chat.
+
 ## Terminal checks
 
 Unit tests do not prove terminal focus or rendering. For input, layout, or lifecycle
