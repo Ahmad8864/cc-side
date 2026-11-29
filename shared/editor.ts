@@ -1,17 +1,7 @@
-import { messageLimit } from './limits.ts'
-
-// Pure text operations for the drawing-thread composer and other drawn text.
-// UTF-16 offsets match strings; navigation and wrapping use grapheme/cell bounds.
+// Pure text operations for drawn text: graphemes, their cells, and wrapping.
+// UTF-16 offsets match strings; wrapping uses grapheme/cell bounds.
 type Glyph = { text: string; start: number; end: number; width: number }
 type Line = { start: number; end: number; glyphs: Glyph[]; width: number }
-export type Editor = { text: string; cursor: number; preferredColumn?: number }
-type Key = { key: string; ctrl?: boolean; shift?: boolean; meta?: boolean }
-
-export function normalizeKey(key: Key): Key {
-  // Client reports physical Space by name, including enhanced terminal keys.
-  const names: Record<string, string> = { space: ' ', enter: 'return', esc: 'escape' }
-  return { ...key, key: names[key.key] ?? key.key }
-}
 
 function cellWidth(value: string): number {
   if (value === '\n') return 0
@@ -89,93 +79,16 @@ export function layout(text: string, columns: number): Line[] {
     width += glyph.width
   }
   push(text.length)
-  // Give the caret a cell at the end of an exactly full line.
+  // An exactly full line ends in a line of its own, as an editor's caret needs.
   if (result.at(-1)!.width === limit)
     result.push({ start: text.length, end: text.length, glyphs: [], width: 0 })
   return result
 }
 
-export function caret(lines: Line[], cursor: number) {
-  let row = lines.findLastIndex((line) => line.start <= cursor)
-  row = Math.max(0, row)
-  return {
-    row,
-    column: lines[row].glyphs.filter((g) => g.end <= cursor).reduce((n, g) => n + g.width, 0),
-  }
-}
-export function offsetAt(line: Line, column: number) {
-  let width = 0
-  for (const glyph of line.glyphs) {
-    if (width + glyph.width / 2 > column) return glyph.start
-    width += glyph.width
-  }
-  return line.end
-}
 /** Text safe to draw: newlines normalized, tabs as spaces, other control characters removed. */
 export function cleanText(text: string) {
   return text
     .replace(/\r\n?/g, '\n')
     .replace(/\t/g, '  ')
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
-}
-export function edit(state: Editor, key: Key, columns: number): Editor {
-  key = normalizeKey(key)
-  const { text, cursor } = state
-  const chars = glyphs(text)
-  const previous = chars.findLast((g) => g.start < cursor)?.start ?? 0
-  const next = chars.find((g) => g.end > cursor)?.end ?? text.length
-  const lineStart = cursor === 0 ? 0 : text.lastIndexOf('\n', cursor - 1) + 1
-  const lineEnd = text.indexOf('\n', cursor) < 0 ? text.length : text.indexOf('\n', cursor)
-  const leftWord = () => text.slice(0, cursor).replace(/\s*\S+\s*$/, '').length
-  const rightWord = () => cursor + (text.slice(cursor).match(/^\s*\S+\s*/)?.[0].length ?? 0)
-  const move = (to: number): Editor => ({ text, cursor: to })
-  const replace = (start: number, end: number, insert = ''): Editor => ({
-    text: text.slice(0, start) + insert + text.slice(end),
-    cursor: start + insert.length,
-  })
-  if (key.key === 'left') return move(key.ctrl || key.meta ? leftWord() : previous)
-  if (key.key === 'right') return move(key.ctrl || key.meta ? rightWord() : next)
-  if (key.key === 'home' || (key.ctrl && key.key === 'a'))
-    return move(key.ctrl && key.key === 'home' ? 0 : lineStart)
-  if (key.key === 'end' || (key.ctrl && key.key === 'e'))
-    return move(key.ctrl && key.key === 'end' ? text.length : lineEnd)
-  if (key.key === 'up' || key.key === 'down') {
-    const lines = layout(text, columns),
-      position = caret(lines, cursor)
-    const column = state.preferredColumn ?? position.column
-    const target = Math.max(
-      0,
-      Math.min(lines.length - 1, position.row + (key.key === 'up' ? -1 : 1)),
-    )
-    return { text, cursor: offsetAt(lines[target], column), preferredColumn: column }
-  }
-  if (key.key === 'backspace') return replace(key.ctrl || key.meta ? leftWord() : previous, cursor)
-  if (key.key === 'delete') return replace(cursor, next)
-  if (key.ctrl && key.key === 'w') return replace(leftWord(), cursor)
-  if (key.ctrl && key.key === 'u') return replace(lineStart, cursor)
-  if (key.ctrl && key.key === 'k')
-    return replace(cursor, cursor === lineEnd ? Math.min(text.length, cursor + 1) : lineEnd)
-  if (key.key === 'return' && (key.shift || key.meta)) return replace(cursor, cursor, '\n')
-  if (
-    !key.ctrl &&
-    !key.meta &&
-    ![
-      'return',
-      'tab',
-      'pageup',
-      'pagedown',
-      'escape',
-      'insert',
-      'capslock',
-      'numlock',
-      'scrolllock',
-      'pause',
-      'printscreen',
-    ].includes(key.key) &&
-    !/^f\d{1,2}$/.test(key.key)
-  ) {
-    const value = cleanText(key.key)
-    if (text.length + value.length <= messageLimit) return replace(cursor, cursor, value)
-  }
-  return state
 }

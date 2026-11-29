@@ -60,6 +60,11 @@ def side():
     return '\n'.join(line[start:] for line in text.splitlines())
 
 
+def main_prompt():
+    text = call()
+    return '\n'.join(line[:divider(text)] for line in text.splitlines()[-8:])
+
+
 def click(needle):
     text = call()
     start = divider(text) + 1
@@ -67,6 +72,10 @@ def click(needle):
     assert matches, f'No side control: {needle}'
     row, col = matches[-1]
     key(f'\x1b[<0;{col+1};{row+1}M\x1b[<0;{col+1};{row+1}m')
+
+
+def paste(text):
+    key('\x1b[200~' + text + '\x1b[201~')
 
 
 def type_text(text):
@@ -96,12 +105,15 @@ def main():
     if 'Side chat' not in side():
         open_side()
     wait(lambda: state().get('status') == 'ready')
-    click('❯')
+    # The side chat takes the keyboard as it opens: no click before typing or pasting.
     type_text('hello there')
     assert 'hello there' in side() and 'hellospace' not in side()
     key('\x1b[13;2u')
     type_text('second line')
     assert 'second line' in side()
+    paste('pasted one\npasted two')
+    wait(lambda: 'pasted two' in side())
+    assert 'pasted' not in main_prompt()
     capture('multiline')
     count = closes()
     click('✕')
@@ -111,13 +123,12 @@ def main():
     assert not state().get('messages')
     assert 'hello there' not in side() and 'second line' not in side()
     capture('clean')
-    click('❯')
+    click('Ask anything')
     type_text('/model haiku')
     key('\r')
     wait(lambda: 'haiku' in state().get('model', '').lower())
     wait(lambda: '/model haiku' not in side())
     assert side().lower().count('haiku') == 1
-    assert 'Enter' not in side()
     # Error recovery must release the pending editor and retain the draft.
     type_text('/not-a-command')
     key('\r')
@@ -159,7 +170,7 @@ def main():
     count = closes()
     click('✕')
     wait(lambda: closes() > count)
-    print(json.dumps({'physical_space': True, 'shift_enter': True, 'model_label_count': 1,
+    print(json.dumps({'physical_space': True, 'shift_enter': True, 'paste': True, 'model_label_count': 1,
                       'send_error_recovery': True, 'first_send_and_followup': True,
                       'close_discards_chat_and_draft': True, 'slash_close_discards': True,
                       'activity_frames': sorted(frames)}, indent=2), flush=True)

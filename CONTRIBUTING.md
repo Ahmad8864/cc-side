@@ -21,7 +21,9 @@ bun run dev         # run the source plugin
 - `hooks/pane.tsx`: the pane's layout: header, transcript, notices, and the composer's place.
 - `hooks/transcript.tsx`: messages and tool rows.
 - `hooks/permissions.tsx`: approvals and Claude's questions.
-- `hooks/composer.tsx`: the drawing-thread editor and activity indicator.
+- `hooks/composer.tsx`: the composer: Claude's multiline `Input`, the menu and history
+  around it, and keeping the focus ring on its element.
+- `hooks/activity.tsx`: the `Client` that animates the activity line.
 - `bridge/conversation.ts`: the Agent SDK session, commands, and streamed events.
 - `bridge/instructions.ts`: what the side's Claude is told besides the user's messages.
 - `bridge/sdk-options.ts`: how the side's Claude runs: fork, environment, and security settings.
@@ -47,9 +49,13 @@ stops heartbeating or the parent exits.
 
 Keep engine calls in the registered hook module: Claude's validator will not
 follow `$` into imported helpers, so other modules reach the engine through `Host`.
-Keep the editor's layout position stable; changing its ancestors can reset focus.
-Client posts are coalesced, so complete snapshots and send acknowledgements
-prevent dropped or duplicate messages.
+The composer is Claude's own `Input`, so typing, pastes and the caret are the engine's.
+It is drawn again, under a new key, only when the text is set from the hook (a send,
+a menu pick, a history step), so the caret lands at the end. Up and Down leave the
+field by its first and last rows; the `ui.focus` hook reads those moves as history
+steps. The engine keeps the focus ring by position, so an element appearing above the
+ring would move it, and keys typed on a Button go to main's prompt: `keepRing` lands
+it back on its element after each drawing.
 
 ## Terminal checks
 
@@ -65,8 +71,9 @@ work/venv/bin/python scripts/polish.py work/smoke
 work/venv/bin/python scripts/terminal.py quit work/smoke
 ```
 
-The smoke check consumes two short Claude turns. It covers typing, multiline input,
-sends, follow-ups, activity, and closing/reopening. Test artifacts stay in ignored
+The smoke check consumes two short Claude turns. It covers typing, pasting, multiline
+input, sends, follow-ups, activity, and closing/reopening. Set `CC_SIDE_CLAUDE` to run it
+against another Claude Code, such as the oldest supported one. Test artifacts stay in ignored
 `work/`. `CC_SIDE_TRACE` records conversation contents; use it only with synthetic
 inputs. Captures render recorded terminal cells, not native window screenshots.
 

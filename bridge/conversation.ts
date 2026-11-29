@@ -271,7 +271,7 @@ export class Conversation {
 
   private showHelp() {
     this.local(
-      '**Side chat**\n\nClick the composer to type. Enter sends; Shift+Enter or Alt+Enter adds a newline. Tab completes a command; ↑/↓ selects a suggestion or moves through your draft. Esc returns to main.\n\nSide chats start read-only. /edit on lets Claude change files, and new side chats keep your last choice.\n\n' +
+      '**Side chat**\n\nType or paste here. Enter sends; Shift+Enter, or \\ before Enter, adds a newline. ↓ or Tab moves into the suggestions, and Enter picks one. ↑ from the first line brings back what you sent earlier. Esc returns to main.\n\nSide chats start read-only. /edit on lets Claude change files, and new side chats keep your last choice.\n\n' +
         localCommands
           .map((c) => `- **/${c.name}** ${c.argumentHint} — ${c.description}`)
           .join('\n') +
