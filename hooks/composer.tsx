@@ -278,6 +278,7 @@ const Composer: ClientModule<ComposerProps, State> = (props, surface) => {
           <Text
             color={menuStart + index === state.selected ? 'claude' : undefined}
             bold={menuStart + index === state.selected}
+            dimColor={item.unavailable}
             wrap="truncate-end"
           >
             {menuStart + index === state.selected ? '› ' : '  '}

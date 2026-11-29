@@ -35,6 +35,10 @@ try {
   const env: Record<string, string | undefined> = {
     ...process.env,
     CLAUDE_CONFIG_DIR: join(temporary, 'config'),
+    // Write the declarations as soon as the mod loads, before print mode exits on the
+    // missing prompt, and without fetching feature flags that could change what loads.
+    CLAUDE_CODE_PLUGIN_DIR_WATCH: '1',
+    CLAUDE_CODE_DISABLE_FEATURE_FLAGS: '1',
   }
   // Start a session of its own, even when run from inside another Claude session.
   for (const name of sessionEnv) delete env[name]

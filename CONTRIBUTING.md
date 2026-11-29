@@ -15,7 +15,8 @@ bun run dev         # run the source plugin
 
 ## Code layout
 
-- `hooks/register.tsx`: the hooks, the engine calls behind `Host`, and the bridge client.
+- `hooks/register.tsx`: the hooks.
+- `hooks/host.ts`: the engine calls behind `Host`, and the bridge client.
 - `hooks/side-chat.ts`: the side chat's helper lifecycle, polling, send acknowledgements, and
   the commands the pane runs itself (`/insert`, `/copy`, `/refresh`, `/stop`, `/close`).
 - `hooks/pane.tsx`: the pane's layout: header, transcript, notices, and the composer's place.
@@ -45,8 +46,11 @@ and opens or updates a PR, after the same checks, when that version changes.
 The bridge listens on loopback with a random bearer token; it exits when the pane
 stops heartbeating or the parent exits.
 
-Keep engine calls in the registered hook module: Claude's validator will not
-follow `$` into imported helpers, so other modules reach the engine through `Host`.
+Engine calls live in the hook module and in `hooks/host.ts`, whose function
+declarations the hook module hands `$` to; `claude plugin validate` follows them there.
+Keep the matchers and the `$.state` keys as literals in the file that uses them, which
+the validator requires. The side chat and the pane reach the engine through `Host`,
+so tests can stand in for it.
 Keep the editor's layout position stable; changing its ancestors can reset focus.
 Client posts are coalesced, so complete snapshots and send acknowledgements
 prevent dropped or duplicate messages.

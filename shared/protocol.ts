@@ -39,6 +39,8 @@ export type SideCommand = {
   description: string
   argumentHint: string
   aliases?: string[]
+  // Listed, but cannot run right now.
+  unavailable?: boolean
 }
 export type SideModel = {
   value: string
