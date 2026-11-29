@@ -19,10 +19,15 @@ export const localCommands: SideCommand[] = [
     description: 'Catch up with the main chat, keeping this discussion',
     argumentHint: '',
   },
+  { name: 'zoom', description: 'Widen or narrow the side chat', argumentHint: '' },
   { name: 'insert', description: 'Put the last reply in the main prompt', argumentHint: '' },
   { name: 'copy', description: 'Copy the last reply', argumentHint: '' },
   { name: 'stop', description: 'Stop the current reply', argumentHint: '' },
-  { name: 'close', description: 'Close and discard this side chat', argumentHint: '' },
+  {
+    name: 'close',
+    description: 'Close this side chat; /side reopen in main brings it back',
+    argumentHint: '',
+  },
 ]
 
 // Claude Code's own commands with nothing to act on in a side chat, which is never saved and
@@ -46,6 +51,8 @@ export function commandCatalog(commands: readonly ClaudeCommand[]): SideCommand[
   const offered = commands.filter(
     (c) =>
       !reserved.has(c.name) &&
+      // cc-side's own command, should the side's Claude list it: a side chat opens no other.
+      c.name !== 'side' &&
       !(c.builtin && (c.name.startsWith('__') || unavailableBuiltins.has(c.name))),
   )
   const listed: ClaudeCommand[] = [...localCommands, ...offered]

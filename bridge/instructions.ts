@@ -22,8 +22,8 @@ export function editingNote(canEdit: boolean | undefined) {
   return `The user turned file edits ${canEdit ? 'on' : 'off'}. ${canEdit ? editingOn : editingOff}`
 }
 
-// A refresh carries the side's questions and answers as text; tool results stay behind.
-export function earlierDiscussion(messages: ChatMessage[]) {
+// A refresh or reopen carries the side's questions and answers as text; tool results stay behind.
+export function earlierDiscussion(messages: ChatMessage[], reopened = false) {
   const turns = messages
     .filter(
       (m) => (m.role === 'user' && !parseCommand(m.text)) || (m.role === 'assistant' && !m.local),
@@ -32,5 +32,5 @@ export function earlierDiscussion(messages: ChatMessage[]) {
     .join('\n\n')
   if (!turns) return ''
   const recent = turns.length > discussionLimit ? `…${turns.slice(-discussionLimit)}` : turns
-  return `This side chat was refreshed with the main conversation's latest context. Earlier in this side chat:\n\n${recent}`
+  return `This side chat was ${reopened ? 'closed, then reopened' : 'refreshed'} with the main conversation's latest context. Earlier in this side chat:\n\n${recent}`
 }

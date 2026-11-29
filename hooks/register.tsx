@@ -17,7 +17,9 @@ const PANE = 'side'
 const CONNECTION = { plugin: 'cc-side', key: 'connection' } as const
 // The narrowest terminal that fits both conversations side by side.
 const MIN_COLUMNS = 110
-const paneColumns = (columns: number) => Math.max(45, Math.floor(columns * 0.44))
+// The usual share of the terminal, and the wide one /zoom asks for: the most Claude docks a pane.
+const paneColumns = (columns: number, wide = false) =>
+  Math.max(45, Math.floor(columns * (wide ? 0.45 : 0.36)))
 
 export const register: Register = (on) => {
   const chat = new SideChat()
@@ -49,6 +51,13 @@ export const register: Register = (on) => {
         await chat.close()
         await $.ui.close({ id: PANE })
       },
+      zoom: async (wide) => {
+        await $.ui.open({
+          id: PANE,
+          title: 'Side chat',
+          columns: paneColumns(viewportColumns, wide),
+        })
+      },
       insertInMain: async (text) => fillRefusal(await $.prompt.fill({ text, mode: 'insert' })),
       copy: async (text) => (await $.ui.copy({ text })).isCopied,
       listFiles: async () => {
@@ -67,7 +76,7 @@ export const register: Register = (on) => {
     await $.command.register({
       name: 'side',
       description: 'Open an independent chat beside this conversation',
-      argumentHint: '[question] | close',
+      argumentHint: '[question] | reopen | close',
       immediate: true,
     })
     chat.trace('session.start', {
@@ -83,10 +92,20 @@ export const register: Register = (on) => {
     return result
   })
   on('command.run', { command: 'side' }, async ($, e) => {
-    const arg = e.args.trim()
+    let arg = e.args.trim()
+    const reopening = arg === 'reopen'
+    if (reopening) {
+      if (chat.opened) return { text: 'The side chat is open already: Esc there returns here.' }
+      if (!chat.canReopen)
+        return { text: 'There is no closed side chat to reopen in this session.' }
+      arg = ''
+    }
     if (arg === 'close') {
+      const wasOpen = chat.opened
       await chat.host.closePane()
-      return {}
+      return wasOpen && chat.canReopen
+        ? { text: 'Closed the side chat. /side reopen brings it back.' }
+        : {}
     }
     // A diagnostic, left out of the hint: cache totals, and a full snapshot when tracing.
     if (arg === 'stats') {
@@ -121,8 +140,9 @@ export const register: Register = (on) => {
       id: PANE,
       title: 'Side chat',
       focus: true,
-      columns: paneColumns(viewportColumns),
+      columns: paneColumns(viewportColumns, chat.zoomed),
     })
+    if (reopening) chat.reopen()
     await chat.connect()
     const reason = arg ? await chat.ask(arg) : undefined
     if (!reason) return {}
@@ -154,11 +174,9 @@ export const register: Register = (on) => {
       if (e.viewport?.isFullscreen && viewportColumns >= MIN_COLUMNS) {
         // Updating this pane preserves its session and editor. Omit focus so a
         // window resize does not take the keyboard from either conversation.
-        await $.ui.open({ id: PANE, title: 'Side chat', columns: paneColumns(viewportColumns) })
-        chat.trace('side.resized', {
-          columns: viewportColumns,
-          requested: paneColumns(viewportColumns),
-        })
+        const requested = paneColumns(viewportColumns, chat.zoomed)
+        await $.ui.open({ id: PANE, title: 'Side chat', columns: requested })
+        chat.trace('side.resized', { columns: viewportColumns, requested })
       }
     }
     const elements = await $.ui.resolve(e)
@@ -190,8 +208,36 @@ export const register: Register = (on) => {
       return next(e)
     return chat.receive(e.data)
   })
+  // What main's own loop is doing, for the side's header. Subagents' turns and asks are theirs.
+  on('turn.start', async ($, e, next) => {
+    if (!e.agentId) chat.setMainStatus({ phase: 'working' })
+    return next(e)
+  })
+  on('classic.PermissionRequest', async ($, e, next) => {
+    if (!e.agent_id) chat.setMainStatus({ phase: 'waiting' })
+    return next(e)
+  })
+  // The person answered main's ask, whichever way: the call ran, failed, or was refused.
+  const answered = (agentId: string | undefined) => {
+    if (!agentId && chat.mainStatus.phase === 'waiting') chat.setMainStatus({ phase: 'working' })
+  }
+  on('classic.PostToolUse', async ($, e, next) => {
+    answered(e.agent_id)
+    return next(e)
+  })
+  on('classic.PostToolUseFailure', async ($, e, next) => {
+    answered(e.agent_id)
+    return next(e)
+  })
+  on('classic.PermissionDenied', async ($, e, next) => {
+    answered(e.agent_id)
+    return next(e)
+  })
   on('turn.complete', async ($, e, next) => {
-    if (!e.agentId) chat.mainReplied()
+    if (!e.agentId) {
+      chat.setMainStatus({ phase: 'idle' })
+      chat.mainReplied()
+    }
     return next(e)
   })
   on('classic.Stop', async ($, e, next) => {
@@ -212,6 +258,9 @@ export const register: Register = (on) => {
   on('session.end', async ($, e, next) => {
     // /clear ends the session but keeps its panes, and no session.start follows.
     if (chat.opened) await chat.host.closePane()
+    // A side chat forked from the conversation that ended is not reopened in the next.
+    chat.forgetClosed()
+    chat.setMainStatus({ phase: 'idle' })
     await chat.flushed()
     return next(e)
   })

@@ -51,7 +51,9 @@ test("the side leaves out Claude Code's commands that cannot work in it, but not
     { name: 'color', description: 'My own skill', argumentHint: '' },
     { name: 'constructor', description: 'A skill named like an object key', argumentHint: '' },
     { name: 'compact', description: 'Summarize', argumentHint: '', builtin: true },
+    { name: 'side', description: 'Open an independent chat', argumentHint: '' },
   ]).map((c) => c.name)
+  expect(names).not.toContain('side')
   expect(names).not.toContain('__remote-workflow')
   expect(names).not.toContain('rename')
   expect(names).toEqual(expect.arrayContaining(['color', 'constructor', 'compact']))

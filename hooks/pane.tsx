@@ -1,5 +1,6 @@
 import type { Elements, RenderElement } from 'claude-code'
 import type { ChatState } from '../shared/protocol.ts'
+import type { MainStatus } from './side-chat.ts'
 import { modelLabel, supportedEfforts } from '../shared/models.ts'
 import { treeLimit } from '../shared/limits.ts'
 import { renderPermissions, type Answers } from './permissions.tsx'
@@ -20,6 +21,8 @@ export type PaneView = {
   connected: boolean
   refreshing: boolean
   mainAhead: number
+  mainStatus: MainStatus
+  zoomed: boolean
 }
 
 export type PaneActions = {
@@ -31,6 +34,7 @@ export type PaneActions = {
   refresh: () => Promise<boolean>
   retry: () => Promise<void>
   stop: () => Promise<boolean>
+  zoom: () => Promise<boolean>
 }
 
 export function renderPane(elements: Elements['terminal'], view: PaneView, actions: PaneActions) {
@@ -58,13 +62,25 @@ export function renderPane(elements: Elements['terminal'], view: PaneView, actio
   return (
     <Box flexDirection="column" paddingX={1} minHeight={view.rows} width={view.width}>
       <Box gap={2} paddingRight={2}>
-        <Text bold>Side chat</Text>
+        <Box flexShrink={0}>
+          <Text bold>Side chat</Text>
+        </Box>
         <Box flexShrink={1}>
           <Text dimColor wrap="truncate-end">
             {state.model ? `${modelLabel(state.model, state.models)}${effort}` : ''}
           </Text>
         </Box>
-        <Box>
+        {renderMainStatus(elements, view.mainStatus)}
+        <Box gap={2}>
+          <Button
+            key="zoom-side"
+            plain
+            dimColor
+            label={view.zoomed ? 'narrow' : 'wide'}
+            onPress={async () => {
+              await actions.zoom()
+            }}
+          />
           {state.canEdit === undefined ? null : (
             <Button
               key="edit-side"
@@ -149,6 +165,23 @@ export function renderPane(elements: Elements['terminal'], view: PaneView, actio
           ) : null}
         </Box>
       </Box>
+    </Box>
+  )
+}
+
+// What main is doing, so the side shows whether it can wait or main needs the person.
+function renderMainStatus({ Box, Text }: Elements['terminal'], { phase }: MainStatus) {
+  return (
+    <Box flexShrink={1}>
+      {phase === 'waiting' ? (
+        <Text color="warning" wrap="truncate-end">
+          main needs you
+        </Text>
+      ) : (
+        <Text dimColor wrap="truncate-end">
+          {phase === 'working' ? 'main working' : 'main idle'}
+        </Text>
+      )}
     </Box>
   )
 }

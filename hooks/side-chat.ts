@@ -16,7 +16,11 @@ import type { PaneActions, PaneView } from './pane.tsx'
 import type { Answers } from './permissions.tsx'
 
 export type BridgePath = '/state' | '/send' | '/permission' | '/edit' | '/stop' | '/close'
-export type StartChoices = Partial<Pick<StartOptions, 'model' | 'effort' | 'canEdit' | 'carried'>>
+export type StartChoices = Partial<
+  Pick<StartOptions, 'model' | 'effort' | 'canEdit' | 'carried' | 'reopened'>
+>
+/** What main's own loop is doing, as its turns, tool calls, and approvals say. */
+export type MainStatus = { phase: 'idle' | 'working' | 'waiting' }
 
 /** What the side chat needs from Claude. The hook module provides it, since only it may use `$`. */
 type Host = {
@@ -30,6 +34,8 @@ type Host = {
   reveal: (key: string) => void
   focus: (key: string) => Promise<void>
   closePane: () => Promise<void>
+  // Asks for the wide or the usual pane width.
+  zoom: (wide: boolean) => Promise<void>
   readEditing: () => Promise<boolean>
   saveEditing: (canEdit: boolean) => Promise<void>
   // Held by Claude across hot reloads of this module, which forget the helper otherwise.
@@ -72,6 +78,13 @@ export class SideChat {
   // Whether the pane scrolls to new output; scrolling up stops it.
   follow = true
   mainEffort: EffortLevel | undefined
+  mainStatus: MainStatus = { phase: 'idle' }
+  // Whether the pane asks for its wide width; kept for the session, across side chats.
+  zoomed = false
+  // The last closed side chat's discussion and choices, which /side reopen carries into a new one.
+  private lastClosed: StartChoices | undefined
+  // Whether the side chat connecting now is the last closed one, until it connects.
+  private reopening = false
   private connection = 0
   private endpoint: Endpoint | undefined
   private connecting = false
@@ -117,6 +130,7 @@ export class SideChat {
     refresh: () => this.refresh(),
     retry: () => this.connect(),
     stop: () => this.action('/stop'),
+    zoom: () => this.zoom(),
   }
 
   get connected() {
@@ -135,6 +149,8 @@ export class SideChat {
       connected: this.connected,
       refreshing: this.refreshing,
       mainAhead: this.mainAhead,
+      mainStatus: this.mainStatus,
+      zoomed: this.zoomed,
     }
   }
 
@@ -222,6 +238,30 @@ export class SideChat {
       : this.localError || 'Side chat is not ready yet. Retry once it is connected.'
   }
 
+  /** Takes what main's loop is doing now, redrawing the header when it changed. */
+  setMainStatus(next: MainStatus) {
+    if (next.phase === this.mainStatus.phase) return
+    this.mainStatus = next
+    if (this.opened) this.host.invalidate()
+  }
+
+  /** Whether a closed side chat can be opened again with its discussion. */
+  get canReopen() {
+    return !!this.lastClosed
+  }
+
+  /** Makes the next connection carry the last closed side chat, until one connects. */
+  reopen() {
+    this.reopening = !!this.lastClosed
+    return this.reopening
+  }
+
+  /** Forgets the last closed side chat, when main's conversation it came from ends. */
+  forgetClosed() {
+    this.lastClosed = undefined
+    this.reopening = false
+  }
+
   /** Counts a main-loop reply that the open side chat has not seen. */
   mainReplied() {
     if (!this.endpoint) return
@@ -268,13 +308,19 @@ export class SideChat {
     this.host.invalidate()
     try {
       this.savedEditing = await this.host.readEditing()
+      const reopened = this.reopening ? this.lastClosed : undefined
       const started = await this.host.start(
-        await this.host.options({ effort: this.mainEffort, canEdit: this.savedEditing }),
+        await this.host.options(
+          reopened
+            ? { ...reopened, reopened: true }
+            : { effort: this.mainEffort, canEdit: this.savedEditing },
+        ),
       )
       if (connection !== this.connection) {
         await this.host.request(started, '/close')
         return
       }
+      if (reopened) this.forgetClosed()
       this.setEndpoint(started)
       this.trace('side.opened', { pid: started.pid, placement: 'right' })
       void this.poll(connection)
@@ -304,6 +350,18 @@ export class SideChat {
   async close() {
     if (!this.opened && !this.endpoint && !this.connecting) return
     const old = this.endpoint
+    // Keep a discussion to reopen; a side chat closed before anything was said keeps the last.
+    const said = this.state.messages.some(
+      (m) => (m.role === 'user' && !parseCommand(m.text)) || (m.role === 'assistant' && !m.local),
+    )
+    if (said)
+      this.lastClosed = {
+        ...(this.state.model ? { model: this.state.model } : {}),
+        effort: effortLevels.find((level) => level === this.state.effort),
+        canEdit: this.state.canEdit,
+        carried: this.state.messages.filter((m) => m.role !== 'notice'),
+      }
+    this.reopening = false
     this.generation++
     this.connection++
     this.opened = false
@@ -432,6 +490,12 @@ export class SideChat {
       return true
     }
     if (command === 'stop') return this.action('/stop')
+    if (command === 'zoom') return this.zoom()
+    if (command === 'side') {
+      this.draft = ''
+      this.notify('Already in the side chat. Ask here, or Esc for main.')
+      return true
+    }
     if (!trimmed || this.busy() || this.refreshing || !this.endpoint) return false
     if (command === 'insert' || command === 'copy') return this.shareReply(command)
     if (command === 'refresh') {
@@ -463,6 +527,14 @@ export class SideChat {
         this.host.invalidate()
       }
     }
+  }
+
+  private async zoom() {
+    this.zoomed = !this.zoomed
+    this.draft = ''
+    await this.host.zoom(this.zoomed)
+    this.host.invalidate()
+    return true
   }
 
   // The host, not the side's Claude, reaches the main prompt and the clipboard.

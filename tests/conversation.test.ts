@@ -580,6 +580,16 @@ test('a refreshed side shows its discussion again and gives Claude the text once
   h.chat.close()
 })
 
+test('a reopened side says so, to the person and to Claude', async () => {
+  const carried: ChatMessage[] = [{ id: 'q', role: 'user', text: 'Where were we?' }]
+  const h = harness({ carried, reopened: true }),
+    input = h.input[Symbol.asyncIterator]()
+  expect(h.chat.state.messages.at(-1)?.text).toBe("Reopened with the main chat's latest context")
+  h.chat.send('Go on')
+  expect((await input.next()).value.message.content).toContain('closed, then reopened')
+  h.chat.close()
+})
+
 test('typed messages and commands are marked as human input', async () => {
   const h = harness(),
     input = h.input[Symbol.asyncIterator]()
